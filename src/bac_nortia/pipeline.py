@@ -1,0 +1,237 @@
+"""Full pipeline orchestrator: ties data loading through evaluation."""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy.sparse import hstack, issparse
+
+from bac_nortia.config import NortiaConfig
+from bac_nortia.io.phenotype import load_phenotypes
+from bac_nortia.io.rtab import load_rtab
+from bac_nortia.io.vcf import load_vcf
+from bac_nortia.io.panfeed import load_panfeed
+from bac_nortia.io.burden import load_burden
+from bac_nortia.io.utils import align_samples, subset_matrix_to_samples
+from bac_nortia.preprocessing.filtering import filter_by_af
+from bac_nortia.preprocessing.correlation import CorrelationFilter
+from bac_nortia.preprocessing.splitting import split_data
+from bac_nortia.models.registry import get_model
+from bac_nortia.models.tuning import tune_model
+from bac_nortia.evaluation.metrics import compute_metrics
+from bac_nortia.evaluation.reports import save_predictions, save_confusion_matrix, save_metrics_summary
+from bac_nortia.interpretation.shap_analysis import compute_shap_values, get_shap_importance, plot_shap_summary
+from bac_nortia.interpretation.cluster_recovery import recover_cluster_members
+
+logger = logging.getLogger(__name__)
+
+LOADERS = {
+    "rtab": lambda path, **kw: load_rtab(path),
+    "vcf": lambda path, **kw: load_vcf(path),
+    "panfeed": lambda path, **kw: load_panfeed(path),
+    "burden": lambda path, regions_path=None, **kw: load_burden(path, regions_path),
+}
+
+
+class NortiaPipeline:
+    """Orchestrates the full bac-nortia pipeline."""
+
+    def __init__(
+        self,
+        config: NortiaConfig,
+        regions_path: str | None = None,
+        skip_shap: bool = False,
+    ):
+        self.config = config
+        self.regions_path = regions_path
+        self.skip_shap = skip_shap
+
+    def run(self) -> None:
+        config = self.config
+        out_dir = Path(config.output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        # Configure logging
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+            handlers=[
+                logging.StreamHandler(),
+                logging.FileHandler(out_dir / "pipeline.log"),
+            ],
+        )
+
+        # --- Step 1: Load phenotype ---
+        logger.info("Loading phenotype from %s", config.phenotype_path)
+        phenotype = load_phenotypes(config.phenotype_path, column=config.phenotype_column)
+        unique_vals = phenotype.unique()
+        task_type = "binary" if set(unique_vals).issubset({0, 1, 0.0, 1.0}) else "continuous"
+        logger.info("Task type: %s (%d samples, %d unique values)", task_type, len(phenotype), len(unique_vals))
+
+        # --- Step 2: Load variant files ---
+        matrices = []
+        all_feature_names = []
+        sample_lists = [list(phenotype.index)]
+
+        for vtype, vpath in config.variant_inputs:
+            logger.info("Loading variant: %s from %s", vtype, vpath)
+            if vtype == "burden":
+                if self.regions_path is None:
+                    raise ValueError("Burden variant type requires --regions path")
+                mat, feat_names, samp_names = load_burden(vpath, self.regions_path)
+            else:
+                loader = LOADERS[vtype]
+                mat, feat_names, samp_names = loader(vpath)
+
+            logger.info("  Loaded: %d samples x %d features", mat.shape[0], mat.shape[1])
+            matrices.append((mat, feat_names, samp_names))
+            sample_lists.append(samp_names)
+
+        # --- Step 3: Align samples ---
+        common_samples = align_samples(*sample_lists)
+        logger.info("Common samples across all inputs: %d", len(common_samples))
+
+        if len(common_samples) == 0:
+            raise ValueError("No common samples found across phenotype and variant files")
+
+        phenotype = phenotype.loc[common_samples]
+        y = phenotype.values.astype(np.float64)
+
+        aligned_matrices = []
+        for mat, feat_names, samp_names in matrices:
+            mat_aligned = subset_matrix_to_samples(mat, samp_names, common_samples)
+            aligned_matrices.append((mat_aligned, feat_names))
+
+        # Horizontal stack if multiple variant files
+        if len(aligned_matrices) == 1:
+            X_sparse = aligned_matrices[0][0]
+            feature_names = aligned_matrices[0][1]
+        else:
+            X_sparse = hstack([m for m, _ in aligned_matrices], format="csr")
+            feature_names = []
+            for _, fn in aligned_matrices:
+                feature_names.extend(fn)
+
+        logger.info("Combined matrix: %d samples x %d features", X_sparse.shape[0], X_sparse.shape[1])
+
+        # --- Step 4: Feature filtering ---
+        logger.info("Filtering features (AF: %.3f-%.3f)", config.min_af, config.max_af)
+        X_sparse, feature_names = filter_by_af(X_sparse, feature_names, config.min_af, config.max_af)
+        logger.info("After AF filtering: %d features", len(feature_names))
+
+        # --- Step 5: Correlation cleanup ---
+        logger.info("Correlation filtering (threshold: %.2f)", config.correlation_threshold)
+        corr_filter = CorrelationFilter(
+            threshold=config.correlation_threshold,
+            chunk_size=config.correlation_chunk_size,
+        )
+        X_dense, feature_names = corr_filter.fit_transform(X_sparse, feature_names)
+        logger.info("After correlation filtering: %d features (%d clusters)",
+                     len(feature_names), len(corr_filter.clusters))
+
+        corr_filter.save(out_dir / "correlation_clusters.tsv")
+
+        # --- Step 6: Train/val/test split ---
+        stratify = task_type == "binary"
+        split = split_data(
+            X_dense, y,
+            test_size=config.test_size,
+            val_size=config.val_size,
+            stratify=stratify,
+            seed=config.random_seed,
+        )
+        logger.info("Split: train=%d, val=%d, test=%d",
+                     len(split.y_train), len(split.y_val), len(split.y_test))
+
+        # --- Step 7: Optuna tuning + final training ---
+        model_kwargs = {"n_jobs": config.n_jobs}
+        if config.model == "tabpfn":
+            model_kwargs["max_features"] = config.tabpfn_max_features
+
+        logger.info("Tuning %s with %d Optuna trials", config.model, config.n_optuna_trials)
+        best_model, study = tune_model(
+            model_name=config.model,
+            X_train=split.X_train,
+            y_train=split.y_train,
+            task_type=task_type,
+            n_trials=config.n_optuna_trials,
+            cv_folds=config.cv_folds,
+            seed=config.random_seed,
+            **model_kwargs,
+        )
+
+        # Refit with early stopping on validation set
+        logger.info("Refitting with validation set for early stopping")
+        best_model.fit(split.X_train, split.y_train, split.X_val, split.y_val)
+
+        # Save best params
+        best_params = study.best_trial.params
+        pd.DataFrame([best_params]).to_csv(out_dir / "best_params.tsv", sep="\t", index=False)
+
+        # --- Step 8: Evaluate on all splits ---
+        all_metrics = {}
+        sample_names = list(phenotype.index)
+
+        for split_name, X_split, y_split, idx in [
+            ("train", split.X_train, split.y_train, split.train_idx),
+            ("val", split.X_val, split.y_val, split.val_idx),
+            ("test", split.X_test, split.y_test, split.test_idx),
+        ]:
+            y_pred = best_model.predict(X_split)
+            y_proba = best_model.predict_proba(X_split)
+
+            metrics = compute_metrics(y_split, y_pred, y_proba, task_type)
+            all_metrics[split_name] = metrics
+
+            split_samples = [sample_names[i] for i in idx]
+            save_predictions(y_split, y_pred, y_proba, split_samples,
+                           out_dir / f"predictions_{split_name}.tsv")
+
+            if task_type == "binary":
+                save_confusion_matrix(y_split, y_pred,
+                                    out_dir / f"confusion_matrix_{split_name}.png")
+
+            logger.info("%s metrics: %s", split_name,
+                       ", ".join(f"{k}={v:.4f}" for k, v in metrics.items()))
+
+        save_metrics_summary(all_metrics, out_dir / "metrics.tsv")
+
+        # --- Step 9: SHAP analysis ---
+        if not self.skip_shap:
+            logger.info("Computing SHAP values")
+            try:
+                shap_values, shap_names = compute_shap_values(
+                    best_model, split.X_test, feature_names,
+                    max_samples=config.shap_max_samples,
+                )
+
+                importance = get_shap_importance(shap_values, shap_names)
+                importance.to_csv(out_dir / "shap_importance.tsv", sep="\t", index=False)
+
+                plot_shap_summary(
+                    shap_values, split.X_test, shap_names,
+                    out_dir / "shap_summary.png",
+                    top_n=config.shap_top_n,
+                )
+
+                # Cluster recovery
+                importance_with_clusters = recover_cluster_members(
+                    importance, corr_filter, top_n=config.shap_top_n,
+                )
+                importance_with_clusters.to_csv(
+                    out_dir / "feature_importance_with_clusters.tsv", sep="\t", index=False,
+                )
+                logger.info("SHAP analysis complete")
+            except Exception as e:
+                logger.warning("SHAP analysis failed: %s", e)
+
+        # --- Step 10: Save model ---
+        if config.save_model:
+            best_model.save(out_dir / "model")
+            logger.info("Model saved to %s", out_dir / "model")
+
+        logger.info("Pipeline complete. Results in %s", out_dir)

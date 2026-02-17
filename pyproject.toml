@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68.0", "setuptools-scm>=8.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bac-nortia"
+version = "0.1.0"
+description = "ML for bacterial phenotype prediction from microbial genetic variants"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "pandas>=2.0",
+    "scikit-learn>=1.3",
+    "xgboost>=2.0",
+    "catboost>=1.2",
+    "lightgbm>=4.0",
+    "pytorch-tabnet>=4.1",
+    "torch>=2.0",
+    "optuna>=3.4",
+    "shap>=0.46",
+    "numba>=0.59",
+    "pysam>=0.22",
+    "pyyaml>=6.0",
+    "matplotlib>=3.7",
+    "tqdm>=4.65",
+]
+
+[project.optional-dependencies]
+tabpfn = ["tabpfn>=0.1"]
+
+[project.scripts]
+bac-nortia = "bac_nortia.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

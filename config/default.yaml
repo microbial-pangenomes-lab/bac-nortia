@@ -1,0 +1,34 @@
+# bac-nortia default configuration
+
+# Preprocessing
+min_af: 0.01
+max_af: 0.99
+correlation_threshold: 0.95
+correlation_chunk_size: 1000
+use_gpu_correlation: true
+
+# Data splitting
+test_size: 0.2
+val_size: 0.1
+random_seed: 42
+
+# Model
+model: xgboost
+n_optuna_trials: 50
+cv_folds: 5
+early_stopping_rounds: 50
+
+# TabPFN specific
+tabpfn_max_features: 100
+
+# SHAP
+shap_max_samples: 100
+shap_top_n: 20
+
+# Resources
+n_jobs: 8
+use_gpu: true
+
+# Output
+output_dir: results
+save_model: true
