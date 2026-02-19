@@ -12,9 +12,9 @@ from bac_nortia.models.base import BaseModel
 
 
 class XGBoostModel(BaseModel):
-    def __init__(self, task_type: str = "binary", seed: int = 42, n_jobs: int = 1, **kwargs):
-        self.task_type = task_type
-        self.seed = seed
+    def __init__(self, task_type: str = "binary", seed: int = 42, n_jobs: int = 1, hyperparams_config: dict | None = None, **kwargs):
+        super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
+        self.n_jobs = n_jobs
         self.params = {
             "n_estimators": 500,
             "learning_rate": 0.05,
@@ -69,18 +69,62 @@ class XGBoostModel(BaseModel):
         return None
 
     def get_optuna_params(self, trial) -> dict:
-        return {
-            "learning_rate": trial.suggest_float("learning_rate", 0.01, 0.3, log=True),
-            "max_depth": trial.suggest_int("max_depth", 3, 8),
-            "min_child_weight": trial.suggest_int("min_child_weight", 1, 10),
-            "subsample": trial.suggest_float("subsample", 0.5, 1.0),
-            "colsample_bytree": trial.suggest_float("colsample_bytree", 0.3, 1.0),
-            "gamma": trial.suggest_float("gamma", 0, 5),
-            "n_estimators": trial.suggest_int("n_estimators", 50, 500),
+        """Return Optuna-suggested hyperparameters, respecting hyperparams_config."""
+        # Default parameter ranges
+        default_ranges = {
+            "learning_rate": (0.01, 0.3),
+            "max_depth": (3, 8),
+            "min_child_weight": (1, 10),
+            "subsample": (0.5, 1.0),
+            "colsample_bytree": (0.3, 1.0),
+            "gamma": (0, 5),
+            "n_estimators": (50, 500),
         }
 
+        # Parameters that should be integers
+        int_params = {"max_depth", "min_child_weight", "n_estimators", "gamma"}
+
+        # Apply user-provided hyperparams config if available
+        params = {}
+        for param_name, default_range in default_ranges.items():
+            config_value = self.hyperparams_config.get(param_name)
+
+            if config_value is not None:
+                # Check if it's a fixed value (not a list/tuple)
+                if not isinstance(config_value, (list, tuple)):
+                    # Fixed value - don't tune, use exact value
+                    params[param_name] = config_value
+                elif len(config_value) == 2 and all(isinstance(x, (int, float)) for x in config_value):
+                    # Range [min, max]
+                    min_val, max_val = config_value
+                    if param_name in int_params:
+                        params[param_name] = trial.suggest_int(param_name, int(min_val), int(max_val))
+                    elif param_name == "learning_rate":
+                        params[param_name] = trial.suggest_float(param_name, min_val, max_val, log=True)
+                    else:
+                        params[param_name] = trial.suggest_float(param_name, min_val, max_val)
+                else:
+                    # Fallback to default config format
+                    raise ValueError(f"Invalid config value for {param_name}: {config_value}")
+            else:
+                # Use default ranges
+                if param_name in int_params:
+                    params[param_name] = trial.suggest_int(param_name, default_range[0], default_range[1])
+                elif param_name == "learning_rate":
+                    params[param_name] = trial.suggest_float(param_name, default_range[0], default_range[1], log=True)
+                else:
+                    params[param_name] = trial.suggest_float(param_name, default_range[0], default_range[1])
+
+        return params
+
     def set_params(self, **params):
-        self.params.update(params)
+        """Update model parameters, but skip fixed values from hyperparams_config."""
+        # Don't override fixed parameters from hyperparams_config
+        for key, value in params.items():
+            config_value = self.hyperparams_config.get(key)
+            # Only update if not a fixed value in config
+            if not (config_value is not None and not isinstance(config_value, (list, tuple))):
+                self.params[key] = value
 
     def save(self, path):
         path = Path(path)

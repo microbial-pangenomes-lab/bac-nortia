@@ -37,12 +37,26 @@ class NortiaConfig:
     cv_folds: int = 5
     early_stopping_rounds: int = 50
 
+    # Model-specific hyperparameters
+    # Format: {"model_name": {"param_name": value_or_range, ...}}
+    # - Fixed value: use that exact value, skip tuning
+    # - List/tuple [min, max]: use as Optuna range
+    model_hyperparams: Optional[dict] = None
+
     # TabPFN specific
     tabpfn_max_features: int = 100
 
     # SHAP
     shap_max_samples: int = 100
     shap_top_n: int = 20
+
+    # Feature importance handling
+    # Options: "representative" (only kept features) or "expand" (include dropped cluster members)
+    shap_cluster_handling: str = "expand"
+    # Optional threshold to filter features by SHAP importance
+    shap_importance_threshold: Optional[float] = None
+    # Whether to export complete feature importance list (including dropped features)
+    export_all_important_features: bool = True
 
     # Resources
     n_jobs: int = 8

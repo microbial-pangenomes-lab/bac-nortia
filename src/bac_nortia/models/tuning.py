@@ -23,6 +23,7 @@ def tune_model(
     n_trials: int = 50,
     cv_folds: int = 5,
     seed: int = 42,
+    hyperparams_config: dict | None = None,
     **model_kwargs,
 ) -> tuple[BaseModel, optuna.Study]:
     """Tune hyperparameters with Optuna cross-validation.
@@ -35,6 +36,8 @@ def tune_model(
         n_trials: Number of Optuna trials.
         cv_folds: Number of CV folds.
         seed: Random seed.
+        hyperparams_config: Optional dict with custom hyperparameter ranges or fixed values.
+                           Can contain fixed values (exact values to use) or ranges [min, max] for Optuna.
 
     Returns:
         (best_model, study) — fitted model with best params and the Optuna study.
@@ -48,8 +51,11 @@ def tune_model(
         scoring = make_scorer(mean_squared_error, greater_is_better=False)
         direction = "minimize"
 
+    # Extract model-specific hyperparams configuration
+    model_hyperparams = hyperparams_config.get(model_name) if hyperparams_config else None
+
     def objective(trial):
-        model = get_model(model_name, task_type=task_type, seed=seed, **model_kwargs)
+        model = get_model(model_name, task_type=task_type, seed=seed, hyperparams_config=model_hyperparams, **model_kwargs)
         params = model.get_optuna_params(trial)
         model.set_params(**params)
 
@@ -59,7 +65,7 @@ def tune_model(
             X_tr, X_vl = X_train[train_idx], X_train[val_idx]
             y_tr, y_vl = y_train[train_idx], y_train[val_idx]
 
-            model_cv = get_model(model_name, task_type=task_type, seed=seed, **model_kwargs)
+            model_cv = get_model(model_name, task_type=task_type, seed=seed, hyperparams_config=model_hyperparams, **model_kwargs)
             model_cv.set_params(**params)
             model_cv.fit(X_tr, y_tr, X_vl, y_vl)
 
@@ -79,7 +85,7 @@ def tune_model(
     logger.info(f"Best trial: {study.best_trial.value:.4f} with params: {study.best_trial.params}")
 
     # Refit with best params on full training set
-    best_model = get_model(model_name, task_type=task_type, seed=seed, **model_kwargs)
+    best_model = get_model(model_name, task_type=task_type, seed=seed, hyperparams_config=model_hyperparams, **model_kwargs)
     best_model.set_params(**study.best_trial.params)
     best_model.fit(X_train, y_train)
 

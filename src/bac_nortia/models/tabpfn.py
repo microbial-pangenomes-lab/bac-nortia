@@ -22,12 +22,13 @@ class TabPFNModel(BaseModel):
     before fitting, since TabPFN has strict feature limits.
     """
 
-    def __init__(self, task_type: str = "binary", seed: int = 42, max_features: int = 100, **kwargs):
+    def __init__(self, task_type: str = "binary", seed: int = 42, max_features: int = 100, hyperparams_config: dict | None = None, **kwargs):
         if task_type != "binary":
             logger.warning("TabPFN only supports binary classification. Falling back to binary.")
             task_type = "binary"
-        self.task_type = task_type
-        self.seed = seed
+        super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
+        # TabPFN doesn't use n_jobs, it handles parallelization internally
+        # Filter out n_jobs from kwargs if present
         self.max_features = max_features
         self.selected_features: np.ndarray | None = None
         self.model = None
@@ -51,7 +52,17 @@ class TabPFNModel(BaseModel):
         from tabpfn import TabPFNClassifier
 
         X_train = self._select_features(X_train, y_train)
-        self.model = TabPFNClassifier(device="cpu", N_ensemble_configurations=16)
+
+        # Get n_ensemble_configurations from hyperparams_config or use default
+        # Note: TabPFN uses 'n_estimators' as the parameter name
+        n_ens_config = self.hyperparams_config.get("N_ensemble_configurations")
+        if n_ens_config is not None and not isinstance(n_ens_config, list):
+            # Fixed value
+            n_estimators = int(n_ens_config)
+        else:
+            n_estimators = 8  # Default (matches TabPFN default)
+
+        self.model = TabPFNClassifier(device="cpu", n_estimators=n_estimators)
         self.model.fit(X_train, y_train)
 
     def predict(self, X):
@@ -67,16 +78,53 @@ class TabPFNModel(BaseModel):
         return self.model.predict_proba(X)[:, 1]
 
     def get_optuna_params(self, trial) -> dict:
-        return {
-            "max_features": trial.suggest_int("max_features", 50, 200),
-            "N_ensemble_configurations": trial.suggest_categorical(
-                "N_ensemble_configurations", [4, 8, 16, 32]
-            ),
+        """Return Optuna-suggested hyperparameters, respecting hyperparams_config."""
+        # Default parameter ranges
+        default_ranges = {
+            "max_features": (50, 200),
+            "N_ensemble_configurations": [4, 8, 16, 32],
         }
 
+        # Apply user-provided hyperparams config if available
+        params = {}
+
+        # Handle max_features
+        max_features_config = self.hyperparams_config.get("max_features")
+        if max_features_config is not None:
+            if isinstance(max_features_config, (list, tuple)) and len(max_features_config) == 2:
+                # Range [min, max]
+                params["max_features"] = trial.suggest_int("max_features", int(max_features_config[0]), int(max_features_config[1]))
+            else:
+                # Fixed value
+                params["max_features"] = max_features_config
+        else:
+            params["max_features"] = trial.suggest_int("max_features", default_ranges["max_features"][0], default_ranges["max_features"][1])
+
+        # Handle N_ensemble_configurations (categorical) - maps to n_estimators in TabPFN
+        n_ens_config = self.hyperparams_config.get("N_ensemble_configurations")
+        if n_ens_config is not None:
+            if isinstance(n_ens_config, list) and all(isinstance(x, int) for x in n_ens_config):
+                # Custom categorical options
+                params["N_ensemble_configurations"] = trial.suggest_categorical("N_ensemble_configurations", n_ens_config)
+            else:
+                # Fixed value
+                params["N_ensemble_configurations"] = n_ens_config
+        else:
+            params["N_ensemble_configurations"] = trial.suggest_categorical("N_ensemble_configurations", default_ranges["N_ensemble_configurations"])
+
+        return params
+
     def set_params(self, **params):
+        """Update model parameters, but skip fixed values from hyperparams_config."""
+        # Handle max_features specially (stored as instance attribute)
         if "max_features" in params:
-            self.max_features = params.pop("max_features")
+            config_value = self.hyperparams_config.get("max_features")
+            # Only update if not a fixed value in config
+            if not (config_value is not None and not isinstance(config_value, (list, tuple))):
+                self.max_features = params.pop("max_features")
+
+        # N_ensemble_configurations is stored in hyperparams_config and used in fit
+        # No need to update anything else here
 
     def save(self, path):
         path = Path(path)

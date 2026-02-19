@@ -12,8 +12,25 @@ test_size: 0.2
 val_size: 0.1
 random_seed: 42
 
-# Model
+# Model selection
 model: xgboost
+
+# Model hyperparameters (optional, per-model config)
+# Format: model_name: {param_name: value_or_range, ...}
+# - Fixed value: use that exact value, skip tuning
+# - List [min, max]: use as Optuna range
+# Example:
+# model_hyperparams:
+#   xgboost:
+#     learning_rate: [0.01, 0.3]  # Tune between 0.01 and 0.3
+#     max_depth: [3, 8]           # Tune between 3 and 8
+#     n_estimators: 500           # Fixed: don't tune
+#   lightgbm:
+#     num_leaves: [15, 127]
+#     learning_rate: 0.1          # Fixed
+model_hyperparams: {}
+
+# Hyperparameter tuning
 n_optuna_trials: 50
 cv_folds: 5
 early_stopping_rounds: 50
@@ -21,9 +38,19 @@ early_stopping_rounds: 50
 # TabPFN specific
 tabpfn_max_features: 100
 
-# SHAP
+# SHAP analysis
 shap_max_samples: 100
 shap_top_n: 20
+
+# Feature importance handling
+# Options:
+#   - "representative": Only kept features (original behavior)
+#   - "expand": Include dropped cluster members with representative's SHAP value
+shap_cluster_handling: "expand"
+# Optional threshold to filter features by SHAP importance
+shap_importance_threshold: null
+# Whether to export complete feature importance list (including dropped features)
+export_all_important_features: true
 
 # Resources
 n_jobs: 8

@@ -25,7 +25,11 @@ from bac_nortia.models.tuning import tune_model
 from bac_nortia.evaluation.metrics import compute_metrics
 from bac_nortia.evaluation.reports import save_predictions, save_confusion_matrix, save_metrics_summary
 from bac_nortia.interpretation.shap_analysis import compute_shap_values, get_shap_importance, plot_shap_summary
-from bac_nortia.interpretation.cluster_recovery import recover_cluster_members
+from bac_nortia.interpretation.cluster_recovery import (
+    recover_cluster_members,
+    apply_importance_threshold,
+    get_unique_important_features,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +165,7 @@ class NortiaPipeline:
             n_trials=config.n_optuna_trials,
             cv_folds=config.cv_folds,
             seed=config.random_seed,
+            hyperparams_config=config.model_hyperparams,
             **model_kwargs,
         )
 
@@ -218,13 +223,35 @@ class NortiaPipeline:
                     top_n=config.shap_top_n,
                 )
 
-                # Cluster recovery
+                # Cluster recovery with specified strategy
+                logger.info("Recovering feature importance with cluster handling: %s", config.shap_cluster_handling)
                 importance_with_clusters = recover_cluster_members(
                     importance, corr_filter, top_n=config.shap_top_n,
+                    strategy=config.shap_cluster_handling,
                 )
-                importance_with_clusters.to_csv(
+
+                # Apply threshold filtering if configured
+                importance_export = importance_with_clusters
+                if config.shap_importance_threshold is not None:
+                    logger.info("Filtering features by SHAP threshold: %.6f", config.shap_importance_threshold)
+                    importance_export = apply_importance_threshold(
+                        importance_with_clusters, config.shap_importance_threshold
+                    )
+                    logger.info("Features above threshold: %d", len(importance_export))
+
+                # Save feature importance with clusters
+                importance_export.to_csv(
                     out_dir / "feature_importance_with_clusters.tsv", sep="\t", index=False,
                 )
+
+                # Save complete important features list if configured
+                if config.export_all_important_features and config.shap_cluster_handling == "expand":
+                    importance_export.to_csv(
+                        out_dir / "important_features.tsv", sep="\t", index=False,
+                    )
+                    logger.info("Exported %d important features (including dropped cluster members)",
+                               len(importance_export))
+
                 logger.info("SHAP analysis complete")
             except Exception as e:
                 logger.warning("SHAP analysis failed: %s", e)
