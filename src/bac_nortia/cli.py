@@ -82,6 +82,19 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--cv-folds", type=int, default=5, action=_Explicit)
     run.add_argument("--random-seed", type=int, default=42, action=_Explicit)
 
+    # Model hyperparameters (MODEL:KEY=VALUE format, supports multiple values)
+    run.add_argument("--model-params", action="append", dest="model_params",
+                     help="Model hyperparameters as MODEL:KEY=VALUE (repeatable). "
+                          "Example: xgboost:max_depth=6 or xgboost:n_estimators=[100,500] for range")
+
+    # SHAP configuration
+    run.add_argument("--shap-cluster-handling", default="expand",
+                     choices=["representative", "expand"], action=_Explicit,
+                     help="How to handle correlated features in SHAP analysis: "
+                          "'representative' (only kept features) or 'expand' (include dropped cluster members)")
+    run.add_argument("--shap-importance-threshold", type=float, default=None, action=_Explicit,
+                     help="Minimum SHAP importance threshold for feature filtering (default: no threshold)")
+
     # Resources
     run.add_argument("--n-jobs", type=int, default=8, action=_Explicit, help="Number of parallel jobs (default: 8)")
     run.add_argument("--use-gpu", default=True, action=_ExplicitBool, help="Use GPU acceleration where supported")
@@ -123,10 +136,45 @@ def parse_args(argv: list[str] | None = None) -> dict:
             ("output_dir", "output_dir"),
             ("n_jobs", "n_jobs"),
             ("use_gpu", "use_gpu"),
+            ("shap_cluster_handling", "shap_cluster_handling"),
+            ("shap_importance_threshold", "shap_importance_threshold"),
         ]:
             if cli_name in explicit:
                 overrides[config_name] = getattr(args, cli_name)
         overrides["skip_shap"] = args.no_shap
         overrides["config_path"] = args.config
+
+        # Parse model hyperparameters if provided
+        if args.model_params:
+            model_hyperparams = {}
+            for param_spec in args.model_params:
+                # Format: MODEL:KEY=VALUE
+                if ":" not in param_spec:
+                    raise ValueError(f"Invalid --model-params format: {param_spec}. Expected MODEL:KEY=VALUE")
+                model_name, key_value = param_spec.split(":", 1)
+                if "=" not in key_value:
+                    raise ValueError(f"Invalid --model-params format: {param_spec}. Expected MODEL:KEY=VALUE")
+                key, value = key_value.split("=", 1)
+
+                # Try to parse value
+                try:
+                    # Check for range notation [min,max]
+                    if value.startswith("[") and value.endswith("]"):
+                        nums = value[1:-1].split(",")
+                        if len(nums) == 2:
+                            parsed_value = [float(nums[0]), float(nums[1])]
+                        else:
+                            raise ValueError
+                    else:
+                        # Try int, then float, then keep as string
+                        parsed_value = int(value) if value.isdigit() else float(value)
+                except ValueError:
+                    parsed_value = value
+
+                if model_name not in model_hyperparams:
+                    model_hyperparams[model_name] = {}
+                model_hyperparams[model_name][key] = parsed_value
+
+            overrides["model_hyperparams"] = model_hyperparams
 
     return overrides

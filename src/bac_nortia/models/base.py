@@ -11,6 +11,19 @@ import numpy as np
 class BaseModel(ABC):
     """Abstract base class for all bac-nortia model wrappers."""
 
+    def __init__(self, task_type: str = "binary", seed: int = 42, hyperparams_config: dict | None = None):
+        """Initialize model base.
+
+        Args:
+            task_type: "binary" or "continuous" (regression).
+            seed: Random seed for reproducibility.
+            hyperparams_config: Optional dict with custom hyperparameter ranges or fixed values.
+                           Can contain fixed values (exact values to use) or ranges [min, max] for Optuna.
+        """
+        self.task_type = task_type
+        self.seed = seed
+        self.hyperparams_config = hyperparams_config or {}
+
     @abstractmethod
     def fit(
         self,
