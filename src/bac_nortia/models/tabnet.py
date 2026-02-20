@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import pickle
 from pathlib import Path
 
@@ -152,13 +153,39 @@ class TabNetModel(BaseModel):
 
     def save(self, path):
         path = Path(path)
+        # Save metadata
+        metadata = {
+            "task_type": self.task_type,
+            "params": self.params,
+        }
+        with open(path.with_suffix(".metadata.json"), "w") as f:
+            json.dump(metadata, f, indent=2)
+        # Save model
         self.model.save_model(str(path.with_suffix("")))
 
     @classmethod
     def load(cls, path):
-        from pytorch_tabnet.tab_model import TabNetClassifier
+        from pytorch_tabnet.tab_model import TabNetClassifier, TabNetRegressor
         path = Path(path)
-        obj = cls()
-        obj.model = TabNetClassifier()
+        # Load metadata
+        metadata_path = path.with_suffix(".metadata.json")
+        if metadata_path.exists():
+            with open(metadata_path) as f:
+                metadata = json.load(f)
+            task_type = metadata.get("task_type", "binary")
+            params = metadata.get("params", {})
+        else:
+            # Backward compatibility - try to infer from model
+            task_type = "binary"
+            params = {}
+
+        obj = cls(task_type=task_type)
+        if params:
+            obj.params.update(params)
+        # Initialize the appropriate model class
+        if task_type == "binary":
+            obj.model = TabNetClassifier()
+        else:
+            obj.model = TabNetRegressor()
         obj.model.load_model(str(path.with_suffix(".zip")))
         return obj

@@ -103,6 +103,22 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--output-dir", default="results", action=_Explicit)
     run.add_argument("--no-shap", action="store_true", default=False, help="Skip SHAP analysis")
 
+    # Predict command
+    predict = sub.add_parser("predict", help="Make predictions using a trained model")
+
+    # Required
+    predict.add_argument("--model-path", required=True, help="Path to trained model directory")
+    predict.add_argument(
+        "--variant", type=parse_variant, action="append", dest="variants",
+        required=True, help="Variant input as TYPE:PATH (repeatable). Types: rtab, vcf, panfeed, burden",
+    )
+    predict.add_argument("--output", required=True, help="Path to save predictions TSV")
+
+    # Optional
+    predict.add_argument("--regions", default=None, help="Regions TSV for burden analysis")
+    predict.add_argument("--allow-missing-variants", action="store_true", default=False,
+                        help="Warn instead of crash when prediction dataset is missing training variants")
+
     return parser
 
 
@@ -176,5 +192,12 @@ def parse_args(argv: list[str] | None = None) -> dict:
                 model_hyperparams[model_name][key] = parsed_value
 
             overrides["model_hyperparams"] = model_hyperparams
+
+    elif args.command == "predict":
+        overrides["model_path"] = args.model_path
+        overrides["variant_inputs"] = args.variants or []
+        overrides["output_path"] = args.output
+        overrides["regions_path"] = args.regions
+        overrides["allow_missing_variants"] = args.allow_missing_variants
 
     return overrides

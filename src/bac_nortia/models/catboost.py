@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -116,13 +117,35 @@ class CatBoostModel(BaseModel):
 
     def save(self, path):
         path = Path(path)
+        # Save metadata
+        metadata = {
+            "task_type": self.task_type,
+            "params": self.params,
+        }
+        with open(path.with_suffix(".metadata.json"), "w") as f:
+            json.dump(metadata, f, indent=2)
+        # Save model
         self.model.save_model(str(path.with_suffix(".cbm")))
 
     @classmethod
     def load(cls, path):
         from catboost import CatBoostClassifier
         path = Path(path)
-        obj = cls()
+        # Load metadata
+        metadata_path = path.with_suffix(".metadata.json")
+        if metadata_path.exists():
+            with open(metadata_path) as f:
+                metadata = json.load(f)
+            task_type = metadata.get("task_type", "binary")
+            params = metadata.get("params", {})
+        else:
+            # Backward compatibility
+            task_type = "binary"
+            params = {}
+
+        obj = cls(task_type=task_type)
+        if params:
+            obj.params.update(params)
         obj.model = CatBoostClassifier()
         obj.model.load_model(str(path.with_suffix(".cbm")))
         return obj

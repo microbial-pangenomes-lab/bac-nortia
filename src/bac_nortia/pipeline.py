@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from pathlib import Path
@@ -258,6 +259,21 @@ class NortiaPipeline:
 
         # --- Step 10: Save model ---
         if config.save_model:
+            # Save training metadata
+            training_metadata = {
+                "model_type": config.model,
+                "task_type": task_type,
+                "feature_names": feature_names,
+                "min_af": config.min_af,
+                "max_af": config.max_af,
+                "correlation_threshold": config.correlation_threshold,
+            }
+            metadata_path = out_dir / "training_metadata.json"
+            with open(metadata_path, "w") as f:
+                json.dump(training_metadata, f, indent=2)
+            logger.info("Training metadata saved to %s", metadata_path)
+
+            # Save model
             best_model.save(out_dir / "model")
             logger.info("Model saved to %s", out_dir / "model")
 
