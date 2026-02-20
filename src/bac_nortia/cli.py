@@ -57,51 +57,67 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command")
 
-    run = sub.add_parser("run", help="Run the prediction pipeline")
+    train = sub.add_parser("train", help="Train a model for phenotype prediction")
 
     # Required
-    run.add_argument("--phenotype", required=True, help="Path to phenotype TSV file")
-    run.add_argument(
+    train.add_argument("--phenotype", required=True, help="Path to phenotype TSV file")
+    train.add_argument(
         "--variant", type=parse_variant, action="append", dest="variants",
         required=True, help="Variant input as TYPE:PATH (repeatable). Types: rtab, vcf, panfeed, burden",
     )
 
     # Optional data
-    run.add_argument("--phenotype-column", default=None, help="Phenotype column name (default: last column)")
-    run.add_argument("--regions", default=None, help="Regions TSV for burden analysis")
-    run.add_argument("--config", default=None, help="Path to YAML config file")
+    train.add_argument("--phenotype-column", default=None, help="Phenotype column name (default: last column)")
+    train.add_argument("--regions", default=None, help="Regions TSV for burden analysis")
+    train.add_argument("--config", default=None, help="Path to YAML config file")
 
     # Preprocessing overrides
-    run.add_argument("--min-af", type=float, default=0.01, action=_Explicit)
-    run.add_argument("--max-af", type=float, default=0.99, action=_Explicit)
-    run.add_argument("--correlation-threshold", type=float, default=0.95, action=_Explicit)
+    train.add_argument("--min-af", type=float, default=0.01, action=_Explicit)
+    train.add_argument("--max-af", type=float, default=0.99, action=_Explicit)
+    train.add_argument("--correlation-threshold", type=float, default=0.95, action=_Explicit)
 
     # Model overrides
-    run.add_argument("--model", default="xgboost", choices=["xgboost", "catboost", "lightgbm", "tabpfn", "tabnet"], action=_Explicit)
-    run.add_argument("--n-optuna-trials", type=int, default=50, action=_Explicit)
-    run.add_argument("--cv-folds", type=int, default=5, action=_Explicit)
-    run.add_argument("--random-seed", type=int, default=42, action=_Explicit)
+    train.add_argument("--model", default="xgboost", choices=["xgboost", "catboost", "lightgbm", "tabpfn", "tabnet"], action=_Explicit)
+    train.add_argument("--n-optuna-trials", type=int, default=50, action=_Explicit)
+    train.add_argument("--cv-folds", type=int, default=5, action=_Explicit)
+    train.add_argument("--random-seed", type=int, default=42, action=_Explicit)
 
     # Model hyperparameters (MODEL:KEY=VALUE format, supports multiple values)
-    run.add_argument("--model-params", action="append", dest="model_params",
+    train.add_argument("--model-params", action="append", dest="model_params",
                      help="Model hyperparameters as MODEL:KEY=VALUE (repeatable). "
                           "Example: xgboost:max_depth=6 or xgboost:n_estimators=[100,500] for range")
 
     # SHAP configuration
-    run.add_argument("--shap-cluster-handling", default="expand",
+    train.add_argument("--shap-cluster-handling", default="expand",
                      choices=["representative", "expand"], action=_Explicit,
                      help="How to handle correlated features in SHAP analysis: "
                           "'representative' (only kept features) or 'expand' (include dropped cluster members)")
-    run.add_argument("--shap-importance-threshold", type=float, default=None, action=_Explicit,
+    train.add_argument("--shap-importance-threshold", type=float, default=None, action=_Explicit,
                      help="Minimum SHAP importance threshold for feature filtering (default: no threshold)")
 
     # Resources
-    run.add_argument("--n-jobs", type=int, default=8, action=_Explicit, help="Number of parallel jobs (default: 8)")
-    run.add_argument("--use-gpu", default=True, action=_ExplicitBool, help="Use GPU acceleration where supported")
+    train.add_argument("--n-jobs", type=int, default=8, action=_Explicit, help="Number of parallel jobs (default: 8)")
+    train.add_argument("--use-gpu", default=True, action=_ExplicitBool, help="Use GPU acceleration where supported")
 
     # Output
-    run.add_argument("--output-dir", default="results", action=_Explicit)
-    run.add_argument("--no-shap", action="store_true", default=False, help="Skip SHAP analysis")
+    train.add_argument("--output-dir", default="results", action=_Explicit)
+    train.add_argument("--no-shap", action="store_true", default=False, help="Skip SHAP analysis")
+
+    # Predict command
+    predict = sub.add_parser("predict", help="Make predictions using a trained model")
+
+    # Required
+    predict.add_argument("--model-path", required=True, help="Path to trained model directory")
+    predict.add_argument(
+        "--variant", type=parse_variant, action="append", dest="variants",
+        required=True, help="Variant input as TYPE:PATH (repeatable). Types: rtab, vcf, panfeed, burden",
+    )
+    predict.add_argument("--output", required=True, help="Path to save predictions TSV")
+
+    # Optional
+    predict.add_argument("--regions", default=None, help="Regions TSV for burden analysis")
+    predict.add_argument("--allow-missing-variants", action="store_true", default=False,
+                        help="Warn instead of crash when prediction dataset is missing training variants")
 
     return parser
 
@@ -117,7 +133,7 @@ def parse_args(argv: list[str] | None = None) -> dict:
 
     # Map CLI args to config keys
     overrides = {}
-    if args.command == "run":
+    if args.command == "train":
         overrides["phenotype_path"] = args.phenotype
         overrides["phenotype_column"] = args.phenotype_column
         overrides["variant_inputs"] = args.variants or []
@@ -176,5 +192,12 @@ def parse_args(argv: list[str] | None = None) -> dict:
                 model_hyperparams[model_name][key] = parsed_value
 
             overrides["model_hyperparams"] = model_hyperparams
+
+    elif args.command == "predict":
+        overrides["model_path"] = args.model_path
+        overrides["variant_inputs"] = args.variants or []
+        overrides["output_path"] = args.output
+        overrides["regions_path"] = args.regions
+        overrides["allow_missing_variants"] = args.allow_missing_variants
 
     return overrides
