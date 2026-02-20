@@ -34,7 +34,7 @@ def main():
             output_path=output_path,
         )
     else:
-        # Run command
+        # Train command
         config_path = cli.pop("config_path", None)
         skip_shap = cli.pop("skip_shap", False)
         regions_path = cli.pop("regions_path", None)
