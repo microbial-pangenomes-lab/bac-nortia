@@ -1,0 +1,226 @@
+"""Tests for bac_nortia.preprocessing sub-modules."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+from scipy.sparse import csr_matrix
+
+from bac_nortia.preprocessing.filtering import filter_by_af
+from bac_nortia.preprocessing.correlation import CorrelationFilter
+from bac_nortia.preprocessing.splitting import split_data, DataSplit
+
+
+# ===========================================================================
+# preprocessing/filtering  (filter_by_af)
+# ===========================================================================
+
+
+def _make_sparse(data: np.ndarray) -> csr_matrix:
+    return csr_matrix(data.astype(np.float32))
+
+
+class TestFilterByAF:
+    def _make_X(self, afs, n=1000) -> tuple[csr_matrix, list[str]]:
+        """Build synthetic sparse matrix where column i has exact allele frequency afs[i]."""
+        cols = []
+        for af in afs:
+            col = np.zeros(n, dtype=np.float32)
+            n_ones = max(0, round(n * af))
+            col[:n_ones] = 1.0
+            cols.append(col)
+        X = np.column_stack(cols).astype(np.float32)
+        names = [f"f{i}" for i in range(len(afs))]
+        return _make_sparse(X), names
+
+    def test_removes_rare_feature(self):
+        X, names = self._make_X([0.005, 0.5])
+        X_f, names_f = filter_by_af(X, names, min_af=0.01, max_af=0.99)
+        assert "f0" not in names_f
+        assert "f1" in names_f
+
+    def test_removes_common_feature(self):
+        X, names = self._make_X([0.5, 0.997])
+        X_f, names_f = filter_by_af(X, names, min_af=0.01, max_af=0.99)
+        assert "f1" not in names_f
+        assert "f0" in names_f
+
+    def test_removes_all_ones(self):
+        X = csr_matrix(np.ones((50, 1), dtype=np.float32))
+        with pytest.raises(ValueError):
+            filter_by_af(X, ["allones"], min_af=0.01, max_af=0.99)
+
+    def test_removes_all_zeros(self):
+        # All-zero column has AF=0 (< min_af) and variance=0 → removed
+        X = csr_matrix(np.zeros((50, 1), dtype=np.float32))
+        with pytest.raises(ValueError):
+            filter_by_af(X, ["allzeros"], min_af=0.01, max_af=0.99)
+
+    def test_keeps_valid_features(self):
+        X, names = self._make_X([0.3, 0.4, 0.5])
+        X_f, names_f = filter_by_af(X, names, min_af=0.01, max_af=0.99)
+        assert len(names_f) == 3
+        assert X_f.shape[1] == 3
+
+    def test_empty_after_filter_raises(self):
+        X, names = self._make_X([0.001, 0.999])
+        with pytest.raises(ValueError, match="(?i)no features"):
+            filter_by_af(X, names, min_af=0.01, max_af=0.99)
+
+    def test_dense_input_accepted(self):
+        rng = np.random.default_rng(1)
+        X_dense = (rng.random((100, 3)) < 0.4).astype(np.float32)
+        names = ["a", "b", "c"]
+        X_f, names_f = filter_by_af(X_dense, names, min_af=0.01, max_af=0.99)
+        assert X_f.shape[1] <= 3
+
+    def test_output_is_sparse(self):
+        X, names = self._make_X([0.3])
+        X_f, _ = filter_by_af(X, names)
+        assert isinstance(X_f, csr_matrix)
+
+
+# ===========================================================================
+# preprocessing/correlation  (CorrelationFilter)
+# ===========================================================================
+
+
+class TestCorrelationFilter:
+    def _make_data(self):
+        """20 samples × 5 features; features 0 and 1 are perfectly correlated."""
+        rng = np.random.default_rng(7)
+        base = rng.standard_normal(20)
+        X = np.column_stack([
+            base,                       # f0
+            base,                       # f1  – perfectly correlated with f0
+            rng.standard_normal(20),    # f2  – independent
+            rng.standard_normal(20),    # f3  – independent
+            rng.standard_normal(20),    # f4  – independent
+        ]).astype(np.float32)
+        names = ["f0", "f1", "f2", "f3", "f4"]
+        return X, names
+
+    def test_removes_correlated(self):
+        X, names = self._make_data()
+        cf = CorrelationFilter(threshold=0.95)
+        X_f, kept = cf.fit_transform(X, names)
+        # f0 and f1 are identical; one must be dropped
+        assert not ("f0" in kept and "f1" in kept)
+        assert len(kept) == 4  # 5 features − 1 dropped
+
+    def test_keeps_orthogonal(self):
+        rng = np.random.default_rng(8)
+        X = rng.standard_normal((50, 4)).astype(np.float32)
+        names = ["a", "b", "c", "d"]
+        cf = CorrelationFilter(threshold=0.95)
+        _, kept = cf.fit_transform(X, names)
+        assert set(kept) == set(names)
+
+    def test_cluster_tracking(self):
+        X, names = self._make_data()
+        cf = CorrelationFilter(threshold=0.95)
+        cf.fit_transform(X, names)
+        # One cluster should have been recorded
+        assert len(cf.clusters) >= 1
+        # The dropped feature should appear as a member of some cluster
+        all_members = [m for members in cf.clusters.values() for m in members]
+        assert len(all_members) >= 1
+
+    def test_save_load_roundtrip(self, tmp_path):
+        X, names = self._make_data()
+        cf = CorrelationFilter(threshold=0.95)
+        cf.fit_transform(X, names)
+        save_path = tmp_path / "clusters.tsv"
+        cf.save(str(save_path))
+        cf2 = CorrelationFilter.load(str(save_path))
+        assert cf2.clusters == cf.clusters
+
+    def test_sparse_input(self):
+        X, names = self._make_data()
+        sp = csr_matrix(X)
+        cf = CorrelationFilter(threshold=0.95)
+        X_f, kept = cf.fit_transform(sp, names)
+        assert isinstance(X_f, np.ndarray)
+        assert len(kept) == 4
+
+    def test_output_is_dense_ndarray(self):
+        X, names = self._make_data()
+        cf = CorrelationFilter(threshold=0.95)
+        X_f, _ = cf.fit_transform(X, names)
+        assert isinstance(X_f, np.ndarray)
+
+    def test_underscore_names_survive_save_load(self, tmp_path):
+        """Feature names with underscores must survive fit_transform and TSV roundtrip."""
+        rng = np.random.default_rng(9)
+        X = rng.standard_normal((20, 3)).astype(np.float32)
+        names = ["chrom_1_pos_100_A_T", "NC_011750_232302_C_T", "gene_group_1"]
+        cf = CorrelationFilter(threshold=0.95)
+        _, kept = cf.fit_transform(X, names)
+        # All three are independent — all should be kept
+        assert kept == names
+        # TSV roundtrip
+        save_path = tmp_path / "clusters_underscores.tsv"
+        cf.save(str(save_path))
+        cf2 = CorrelationFilter.load(str(save_path))
+        assert cf2.clusters == cf.clusters
+
+
+# ===========================================================================
+# preprocessing/splitting  (split_data)
+# ===========================================================================
+
+
+class TestSplitData:
+    def _make_binary(self, n=100, seed=0):
+        rng = np.random.default_rng(seed)
+        X = rng.random((n, 10)).astype(np.float32)
+        y = rng.integers(0, 2, size=n)
+        return X, y
+
+    def test_split_sizes(self):
+        X, y = self._make_binary(100)
+        ds = split_data(X, y, test_size=0.2, val_size=0.1, stratify=True, seed=42)
+        n = len(y)
+        assert len(ds.y_test) == pytest.approx(n * 0.2, abs=1)
+        assert len(ds.y_val) == pytest.approx(n * 0.1, abs=2)
+        assert len(ds.y_train) + len(ds.y_val) + len(ds.y_test) == n
+
+    def test_no_leakage(self):
+        X, y = self._make_binary(100)
+        ds = split_data(X, y, test_size=0.2, val_size=0.1, stratify=True, seed=42)
+        all_idx = set(ds.train_idx) | set(ds.val_idx) | set(ds.test_idx)
+        assert len(ds.train_idx) + len(ds.val_idx) + len(ds.test_idx) == len(y)
+        assert all_idx == set(range(len(y)))
+
+    def test_stratified_class_balance(self):
+        X, y = self._make_binary(200)
+        ds = split_data(X, y, test_size=0.2, val_size=0.1, stratify=True, seed=42)
+        global_rate = y.mean()
+        for split_y in [ds.y_train, ds.y_val, ds.y_test]:
+            assert abs(split_y.mean() - global_rate) < 0.15
+
+    def test_no_stratify_regression(self):
+        rng = np.random.default_rng(0)
+        X = rng.random((100, 5)).astype(np.float32)
+        y = rng.standard_normal(100)
+        ds = split_data(X, y, test_size=0.2, val_size=0.1, stratify=False, seed=42)
+        assert len(ds.y_train) + len(ds.y_val) + len(ds.y_test) == 100
+
+    def test_returns_named_tuple(self):
+        X, y = self._make_binary(50)
+        ds = split_data(X, y)
+        assert isinstance(ds, DataSplit)
+        # Fields accessible by name
+        _ = ds.X_train
+        _ = ds.y_test
+        _ = ds.val_idx
+
+    def test_X_shapes_consistent(self):
+        X, y = self._make_binary(100)
+        ds = split_data(X, y, test_size=0.2, val_size=0.1, seed=42)
+        assert ds.X_train.shape[0] == len(ds.y_train)
+        assert ds.X_val.shape[0] == len(ds.y_val)
+        assert ds.X_test.shape[0] == len(ds.y_test)
+        assert ds.X_train.shape[1] == 10

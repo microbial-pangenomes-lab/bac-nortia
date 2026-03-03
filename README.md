@@ -25,7 +25,40 @@ uv pip install .
 uv pip install .[tabpfn]
 ```
 
-When installing with TabPFN support, you'll need to accept the non-commercial TOS and provide an API key.
+TabPFN downloads model weights (~400 MB) from HuggingFace Hub on first use. The weights
+are hosted in a gated repository, so two one-time steps are required before use:
+
+1. Accept the terms of use at https://huggingface.co/Prior-Labs/tabpfn_2_5
+2. Authenticate with HuggingFace on the machine that will run the code:
+   ```bash
+   hf auth login
+   ```
+   Alternatively, set the `HF_TOKEN` environment variable to a HuggingFace read token.
+
+## Testing
+
+The test suite has two flavours, depending on whether TabPFN is installed.
+
+**Core tests** (fast, no model download; 103 tests, 7 skipped):
+```bash
+uv pip install -e ".[dev]"
+uv run pytest tests/ -v
+```
+
+**Full tests including TabPFN** (requires HuggingFace authentication; downloads ~400 MB on first run):
+```bash
+uv pip install -e ".[dev,tabpfn]"
+hf auth login          # one-time setup — or export HF_TOKEN=...
+uv run pytest tests/ -v
+```
+
+The 7 TabPFN tests are automatically skipped when `tabpfn` is not installed and run
+when it is, with no test-code changes required.
+
+The CI `test-tabpfn` job is skipped by default. To trigger it, include `[test-tabpfn]`
+in the commit message, or use the **Run workflow** button on GitHub Actions. The
+repository must have an `HF_TOKEN` secret set (a HuggingFace read token whose owner has
+accepted the terms at huggingface.co/Prior-Labs/tabpfn_2_5).
 
 ## Input Types
 
