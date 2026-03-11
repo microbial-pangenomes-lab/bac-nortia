@@ -18,8 +18,10 @@ jobs:
           python-version: "3.11"
       - name: Install core + dev deps
         run: uv pip install -e ".[dev]"
-      - name: Run tests
-        run: uv run pytest tests/ -v
+      - name: Run core tests
+        run: uv run pytest tests/ -v --ignore=tests/test_cli.py
+      - name: Run CLI tests
+        run: uv run pytest tests/test_cli.py -v
 
   test-tabpfn:
     name: Tests - with TabPFN
@@ -42,7 +44,11 @@ jobs:
           key: tabpfn-hf-models-v1
       - name: Install with TabPFN
         run: uv pip install -e ".[dev,tabpfn]"
-      - name: Run tests
+      - name: Run core tests
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: uv run pytest tests/ -v
+        run: uv run pytest tests/ -v --ignore=tests/test_cli.py
+      - name: Run CLI tests with TabPFN
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run pytest tests/test_cli.py -v
