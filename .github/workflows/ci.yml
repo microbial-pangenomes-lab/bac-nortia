@@ -22,6 +22,8 @@ jobs:
         run: uv run pytest tests/ -v --ignore=tests/test_cli.py
       - name: Run CLI tests
         run: uv run pytest tests/test_cli.py -v
+      - name: Run integration tests
+        run: bash tests/integration_test.sh
 
   test-tabpfn:
     name: Tests - with TabPFN
@@ -52,3 +54,7 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: uv run pytest tests/test_cli.py -v
+      - name: Run integration tests with TabPFN
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: bash tests/integration_test.sh
