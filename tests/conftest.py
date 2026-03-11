@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.sparse import csr_matrix
 
 # ---------------------------------------------------------------------------
 # TabPFN availability flag
@@ -111,6 +112,25 @@ def panfeed_underscores(tmp_path: Path) -> Path:
         "pattern_group_3\t1\t1\t0\t0\n"
     )
     return p
+
+
+@pytest.fixture
+def rtab_with_missing_samples(tmp_path: Path) -> Path:
+    """Rtab file with some samples missing from others."""
+    p = tmp_path / "features_missing_samples.Rtab"
+    p.write_text(
+        "Gene\tsampleA\tsampleB\tsampleC\tsampleD\n"
+        "geneA\t1\t0\t1\t0\n"
+        "geneB\t0\t1\t0\t1\n"
+        "geneC\t1\t1\t0\t0\n"
+    )
+    return p
+
+
+@pytest.fixture
+def simple_sparse_matrix():
+    """Simple sparse matrix for testing."""
+    return csr_matrix(np.array([[1, 0, 1], [0, 1, 0]], dtype=np.float32))
 
 
 @pytest.fixture
