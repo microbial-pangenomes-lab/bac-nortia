@@ -182,15 +182,14 @@ class NortiaPipeline:
                 logger.info("Filtered matrix saved to %s", temp_dir / "filtered_matrix.tsv.gz")
 
         # --- Step 6: Train/val/test split ---
-        lineages_path = os.path.join("data", "lineages_mlst.txt")
-        logger.info("Loading lineages from %s", lineages_path)
-        lineages_df = pd.read_csv(lineages_path, sep="\t", header=None, names=["Sample", "ST"])
-        st_map = dict(zip(lineages_df["Sample"], lineages_df["ST"]))
-        
         stratify = task_type == "binary"
         stdiv_active = getattr(config, "stdiv", False)
         
         if stdiv_active:
+            lineages_path = os.path.join("data", "lineages_mlst.txt")
+            logger.info("Loading lineages from %s", lineages_path)
+            lineages_df = pd.read_csv(lineages_path, sep="\t", header=None, names=["Sample", "ST"])
+            st_map = dict(zip(lineages_df["Sample"], lineages_df["ST"]))
             logger.info("Applying Grouped Split: ensuring clusters (ST) do not overlap")
             sample_names = list(phenotype.index)
             groups = np.array([st_map.get(name, name) for name in sample_names])
