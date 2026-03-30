@@ -9,9 +9,8 @@ from pathlib import Path
 import numpy as np
 from scipy.sparse import hstack, issparse
 
-from bac_nortia.io.rtab import load_rtab
+from bac_nortia.io.rtab_panfeed import load_rtab_panfeed
 from bac_nortia.io.vcf import load_vcf
-from bac_nortia.io.panfeed import load_panfeed
 from bac_nortia.io.burden import load_burden
 from bac_nortia.io.utils import align_samples, subset_matrix_to_samples
 from bac_nortia.preprocessing.filtering import filter_by_af

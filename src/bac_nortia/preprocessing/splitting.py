@@ -5,8 +5,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import numpy as np
-from sklearn.model_selection import train_test_split
-
+from sklearn.model_selection import train_test_split, GroupShuffleSplit
 
 class DataSplit(NamedTuple):
     X_train: np.ndarray
@@ -19,6 +18,68 @@ class DataSplit(NamedTuple):
     val_idx: np.ndarray
     test_idx: np.ndarray
 
+from sklearn.model_selection import GroupShuffleSplit
+import numpy as np
+
+def split_data_grouped(
+    X: np.ndarray,
+    y: np.ndarray,
+    groups: np.ndarray,
+    test_size: float = 0.2,
+    val_size: float = 0.1,
+    seed: int = 42,
+) -> DataSplit:
+    """
+    Split data into train/validation/test sets ensuring that samples 
+    belonging to the same group are not split. 
+    Samples with group '-' are forced into the training set.
+    """
+    
+    # 1. Identify indices for samples to be forced into training ('-')
+    # and samples that can be split normally
+    mask_minus = (groups == "-")
+    forced_train_idx = np.where(mask_minus)[0]
+    splittable_idx = np.where(~mask_minus)[0]
+
+    # 2. Extract splittable data
+    X_split = X[splittable_idx]
+    y_split = y[splittable_idx]
+    groups_split = groups[splittable_idx]
+
+    # 3. First split on splittable data: (Train + Val) vs Test
+    gss_test = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=seed)
+    train_val_sub_idx, test_sub_idx = next(gss_test.split(X_split, y_split, groups=groups_split))
+
+    # 4. Second split: Train vs Val
+    val_frac_of_trainval = val_size / (1 - test_size)
+    gss_val = GroupShuffleSplit(n_splits=1, test_size=val_frac_of_trainval, random_state=seed)
+    
+    X_tv = X_split[train_val_sub_idx]
+    y_tv = y_split[train_val_sub_idx]
+    groups_tv = groups_split[train_val_sub_idx]
+    
+    train_sub_idx, val_sub_idx = next(gss_val.split(X_tv, y_tv, groups=groups_tv))
+    
+    # 5. Map indices back to the original global scale
+    # Test and Val only come from splittable data
+    test_idx = splittable_idx[test_sub_idx]
+    val_idx = splittable_idx[train_val_sub_idx[val_sub_idx]]
+    
+    # Train indices = splittable train indices + forced '-' indices
+    train_splittable_idx = splittable_idx[train_val_sub_idx[train_sub_idx]]
+    train_idx = np.concatenate([train_splittable_idx, forced_train_idx])
+
+    return DataSplit(
+        X_train=X[train_idx],
+        X_val=X[val_idx],
+        X_test=X[test_idx],
+        y_train=y[train_idx],
+        y_val=y[val_idx],
+        y_test=y[test_idx],
+        train_idx=train_idx,
+        val_idx=val_idx,
+        test_idx=test_idx,
+    )
 
 def split_data(
     X: np.ndarray,

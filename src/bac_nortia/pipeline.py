@@ -13,14 +13,13 @@ from scipy.sparse import hstack, issparse
 
 from bac_nortia.config import NortiaConfig
 from bac_nortia.io.phenotype import load_phenotypes
-from bac_nortia.io.rtab import load_rtab
+from bac_nortia.io.rtab_panfeed import load_rtab_panfeed
 from bac_nortia.io.vcf import load_vcf
-from bac_nortia.io.panfeed import load_panfeed
 from bac_nortia.io.burden import load_burden
 from bac_nortia.io.utils import align_samples, subset_matrix_to_samples
 from bac_nortia.preprocessing.filtering import filter_by_af
 from bac_nortia.preprocessing.correlation import CorrelationFilter
-from bac_nortia.preprocessing.splitting import split_data
+from bac_nortia.preprocessing.splitting import split_data, split_data_grouped
 from bac_nortia.models.registry import get_model
 from bac_nortia.models.tuning import tune_model
 from bac_nortia.evaluation.metrics import compute_metrics
@@ -35,10 +34,15 @@ from bac_nortia.interpretation.cluster_recovery import (
 logger = logging.getLogger(__name__)
 
 LOADERS = {
-    "rtab": lambda path, **kw: load_rtab(path),
-    "vcf": lambda path, **kw: load_vcf(path),
-    "panfeed": lambda path, **kw: load_panfeed(path),
-    "burden": lambda path, regions_path=None, **kw: load_burden(path, regions_path),
+    "rtab": lambda path, min_af, max_af, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af),
+    "vcf": lambda path, min_af, max_af, **kw: load_vcf(path, min_af=min_af, max_af=max_af),
+    "panfeed": lambda path, min_af, max_af, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af),
+    "burden": lambda path, min_af, max_af, regions_path=None, **kw: load_burden(
+        path, 
+        regions_path=regions_path, 
+        min_af=min_af, 
+        max_af=max_af
+    ),
 }
 
 
@@ -76,7 +80,8 @@ class NortiaPipeline:
         unique_vals = phenotype.unique()
         task_type = "binary" if set(unique_vals).issubset({0, 1, 0.0, 1.0}) else "continuous"
         logger.info("Task type: %s (%d samples, %d unique values)", task_type, len(phenotype), len(unique_vals))
-
+        y = phenotype.values.astype(np.float64)
+        
         # --- Step 2: Load variant files ---
         matrices = []
         all_feature_names = []
@@ -90,13 +95,19 @@ class NortiaPipeline:
                 mat, feat_names, samp_names = load_burden(vpath, self.regions_path)
             else:
                 loader = LOADERS[vtype]
-                mat, feat_names, samp_names = loader(vpath)
+                kwargs = {
+                    "min_af": config.min_af,
+                    "max_af": config.max_af
+                }
+
+                mat, feat_names, samp_names = loader(vpath, **kwargs)
 
             logger.info("  Loaded: %d samples x %d features", mat.shape[0], mat.shape[1])
             matrices.append((mat, feat_names, samp_names))
             sample_lists.append(samp_names)
 
         # --- Step 3: Align samples ---
+        print("step3 done")
         common_samples = align_samples(*sample_lists)
         logger.info("Common samples across all inputs: %d", len(common_samples))
 
@@ -104,7 +115,6 @@ class NortiaPipeline:
             raise ValueError("No common samples found across phenotype and variant files")
 
         phenotype = phenotype.loc[common_samples]
-        y = phenotype.values.astype(np.float64)
 
         aligned_matrices = []
         for mat, feat_names, samp_names in matrices:
@@ -123,12 +133,7 @@ class NortiaPipeline:
 
         logger.info("Combined matrix: %d samples x %d features", X_sparse.shape[0], X_sparse.shape[1])
 
-        # --- Step 4: Feature filtering ---
-        logger.info("Filtering features (AF: %.3f-%.3f)", config.min_af, config.max_af)
-        X_sparse, feature_names = filter_by_af(X_sparse, feature_names, config.min_af, config.max_af)
-        logger.info("After AF filtering: %d features", len(feature_names))
-
-        # --- Step 5: Correlation cleanup ---
+        # --- Step 4: Correlation filtering ---
         logger.info("Correlation filtering (threshold: %.2f)", config.correlation_threshold)
         corr_filter = CorrelationFilter(
             threshold=config.correlation_threshold,
@@ -136,24 +141,45 @@ class NortiaPipeline:
         )
         X_dense, feature_names = corr_filter.fit_transform(X_sparse, feature_names)
         logger.info("After correlation filtering: %d features (%d clusters)",
-                     len(feature_names), len(corr_filter.clusters))
+                    len(feature_names), len(corr_filter.clusters))
 
         corr_filter.save(out_dir / "correlation_clusters.tsv")
 
         # --- Step 6: Train/val/test split ---
+        lineages_path = os.path.join("data", "lineages_mlst.txt")
+        logger.info("Loading lineages from %s", lineages_path)
+        lineages_df = pd.read_csv(lineages_path, sep="\t", header=None, names=["Sample", "ST"])
+        st_map = dict(zip(lineages_df["Sample"], lineages_df["ST"]))
+        
         stratify = task_type == "binary"
-        split = split_data(
-            X_dense, y,
-            test_size=config.test_size,
-            val_size=config.val_size,
-            stratify=stratify,
-            seed=config.random_seed,
-        )
+        stdiv_active = getattr(config, "stdiv", False)
+        
+        if stdiv_active:
+            logger.info("Applying Grouped Split: ensuring clusters (ST) do not overlap")
+            sample_names = list(phenotype.index)
+            groups = np.array([st_map.get(name, name) for name in sample_names])
+            
+            split = split_data_grouped(
+                X_dense, y,
+                groups=groups,
+                test_size=config.test_size,
+                val_size=config.val_size,
+                seed=config.random_seed,
+            )
+        else:
+            split = split_data(
+                X_dense, y,
+                test_size=config.test_size,
+                val_size=config.val_size,
+                stratify=stratify,
+                seed=config.random_seed,
+            )
         logger.info("Split: train=%d, val=%d, test=%d",
-                     len(split.y_train), len(split.y_val), len(split.y_test))
+                    len(split.y_train), len(split.y_val), len(split.y_test))
 
         # --- Step 7: Optuna tuning + final training ---
-        model_kwargs = {"n_jobs": config.n_jobs}
+        model_kwargs = {"n_jobs": config.n_jobs,
+                        "use_gpu": getattr(config, "use_gpu", False)}
         if config.model == "tabpfn":
             model_kwargs["max_features"] = config.tabpfn_max_features
 
@@ -195,14 +221,14 @@ class NortiaPipeline:
 
             split_samples = [sample_names[i] for i in idx]
             save_predictions(y_split, y_pred, y_proba, split_samples,
-                           out_dir / f"predictions_{split_name}.tsv")
+                        out_dir / f"predictions_{split_name}.tsv")
 
             if task_type == "binary":
                 save_confusion_matrix(y_split, y_pred,
                                     out_dir / f"confusion_matrix_{split_name}.png")
 
             logger.info("%s metrics: %s", split_name,
-                       ", ".join(f"{k}={v:.4f}" for k, v in metrics.items()))
+                    ", ".join(f"{k}={v:.4f}" for k, v in metrics.items()))
 
         save_metrics_summary(all_metrics, out_dir / "metrics.tsv")
 
@@ -251,7 +277,7 @@ class NortiaPipeline:
                         out_dir / "important_features.tsv", sep="\t", index=False,
                     )
                     logger.info("Exported %d important features (including dropped cluster members)",
-                               len(importance_export))
+                            len(importance_export))
 
                 logger.info("SHAP analysis complete")
             except Exception as e:

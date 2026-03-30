@@ -70,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--phenotype-column", default=None, help="Phenotype column name (default: last column)")
     train.add_argument("--regions", default=None, help="Regions TSV for burden analysis")
     train.add_argument("--config", default=None, help="Path to YAML config file")
+    train.add_argument("--stdiv", default=False, action=_ExplicitBool, 
+                       help="Divide the samples by Sequence Type (ST) to avoid overlap")
 
     # Preprocessing overrides
     train.add_argument("--min-af", type=float, default=0.01, action=_Explicit)
@@ -97,7 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # Resources
     train.add_argument("--n-jobs", type=int, default=8, action=_Explicit, help="Number of parallel jobs (default: 8)")
-    train.add_argument("--use-gpu", default=True, action=_ExplicitBool, help="Use GPU acceleration where supported")
+    train.add_argument("--use-gpu", default=False, action=_ExplicitBool, help="Use GPU acceleration where supported")
 
     # Output
     train.add_argument("--output-dir", default="results", action=_Explicit)
@@ -154,6 +156,7 @@ def parse_args(argv: list[str] | None = None) -> dict:
             ("use_gpu", "use_gpu"),
             ("shap_cluster_handling", "shap_cluster_handling"),
             ("shap_importance_threshold", "shap_importance_threshold"),
+            ("stdiv", "stdiv"),
         ]:
             if cli_name in explicit:
                 overrides[config_name] = getattr(args, cli_name)
