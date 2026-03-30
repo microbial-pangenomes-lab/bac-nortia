@@ -7,6 +7,7 @@ import json
 import pytest
 from pathlib import Path
 from unittest.mock import patch
+import bac_nortia.pipeline
 
 from bac_nortia.cli import parse_args, build_parser, parse_variant
 
@@ -45,6 +46,27 @@ class TestCLIArgumentParsing:
         assert result["variant_inputs"] == [("rtab", "features.Rtab")]
         assert result["output_path"] == "predictions.tsv"
 
+    def test_dump_flag_parsing(self):
+        """Test that --dump flag is correctly captured as True."""
+        args = [
+            "train",
+            "--phenotype", "data.tsv",
+            "--variant", "rtab:features.Rtab",
+            "--dump",
+        ]
+        result = parse_args(args)
+        assert result.get("dump") is True
+
+    def test_dump_default_is_false(self):
+        """Test that dump defaults to False when the flag is not provided."""
+        args = [
+            "train",
+            "--phenotype", "data.tsv",
+            "--variant", "rtab:features.Rtab",
+        ]
+        result = parse_args(args)
+        assert result.get("dump") is False
+
 # ===========================================================================
 # Phylogeny and Splitting Options
 # ===========================================================================
@@ -58,7 +80,7 @@ class TestPhylogenyOptions:
             "train",
             "--phenotype", "data/data.tsv",
             "--variant", "rtab:data/features.Rtab",
-            "--stdiv", # Triggers split_data_grouped in pipeline.py
+            "--stdiv",
         ]
         result = parse_args(args)
         # This boolean triggers the phylogeny-aware logic in the pipeline
@@ -124,6 +146,7 @@ class TestCLIIntegration:
             "--use-gpu",
             "--n-jobs", "10",
             "--stdiv",
+            "--dump",
             "--min-af", "0.05"
         ]
         
@@ -132,6 +155,7 @@ class TestCLIIntegration:
         # Verify pipeline-critical parameters
         assert result["output_dir"] == out_dir
         assert result["stdiv"] is True
+        assert result["dump"] is True
         assert result["n_jobs"] == 10
         assert result["use_gpu"] is True
         assert result["min_af"] == 0.05
@@ -151,11 +175,12 @@ class TestCLIWithMockExecution:
             "--phenotype", str(data_dir / "data.tsv"),
             "--variant", f"rtab:{data_dir / 'gene_presence_absence.Rtab'}",
             "--stdiv",
+            "--dump",
             "--output-dir", str(tmp_path / "output"),
             "--no-shap",
         ]
         
-        # Mock NortiaPipeline to ensure it receives the correct 'stdiv' config
+        # Mock NortiaPipeline to ensure it receives the correct 'stdiv' and 'dump' config
         with patch('bac_nortia.pipeline.NortiaPipeline') as mock_pipeline:
             from bac_nortia.__main__ import main
             with patch('sys.argv', ['bac-nortia'] + args):
@@ -166,5 +191,11 @@ class TestCLIWithMockExecution:
             
             # Check if the pipeline was initialized
             mock_pipeline.assert_called_once()
-            call_args = mock_pipeline.call_args[0][0]
-            assert getattr(call_args, "stdiv", False) is True
+            
+            # call_args[0] sono gli argomenti posizionali (es. config)
+            # call_args[1] sono gli argomenti keyword (es. regions_path, skip_shap, dump)
+            call_args_pos = mock_pipeline.call_args[0][0]
+            call_args_kw = mock_pipeline.call_args[1]
+            
+            assert getattr(call_args_pos, "stdiv", False) is True
+            assert call_args_kw.get("dump") is True
