@@ -70,6 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--phenotype-column", default=None, help="Phenotype column name (default: last column)")
     train.add_argument("--regions", default=None, help="Regions TSV for burden analysis")
     train.add_argument("--config", default=None, help="Path to YAML config file")
+    train.add_argument("--dump", action="store_true", help="Dump filtered variants file and loads it on the second run skipping the filtering")
     train.add_argument("--stdiv", default=False, action=_ExplicitBool, 
                        help="Divide the samples by Sequence Type (ST) to avoid overlap")
 
@@ -162,6 +163,7 @@ def parse_args(argv: list[str] | None = None) -> dict:
                 overrides[config_name] = getattr(args, cli_name)
         overrides["skip_shap"] = args.no_shap
         overrides["config_path"] = args.config
+        overrides["dump"] = args.dump
 
         # Parse model hyperparameters if provided
         if args.model_params:

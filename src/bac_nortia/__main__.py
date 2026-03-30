@@ -41,6 +41,7 @@ def main():
         
         use_gpu_cli = cli.pop("use_gpu", False)
         stdiv_cli = cli.pop("stdiv", False)
+        dump_cli = cli.pop("dump", False)
 
         config = load_config(yaml_path=config_path, cli_overrides=cli)
         
@@ -49,7 +50,7 @@ def main():
             
         config.stdiv = stdiv_cli or getattr(config, "stdiv", False)
 
-        pipeline = NortiaPipeline(config, regions_path=regions_path, skip_shap=skip_shap)
+        pipeline = NortiaPipeline(config, regions_path=regions_path, skip_shap=skip_shap, dump=dump_cli)
         pipeline.run()
 
 

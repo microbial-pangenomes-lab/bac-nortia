@@ -54,10 +54,12 @@ class NortiaPipeline:
         config: NortiaConfig,
         regions_path: str | None = None,
         skip_shap: bool = False,
+        dump: bool = False,
     ):
         self.config = config
         self.regions_path = regions_path
         self.skip_shap = skip_shap
+        self.dump = dump
 
     def run(self) -> None:
         config = self.config
@@ -83,67 +85,101 @@ class NortiaPipeline:
         y = phenotype.values.astype(np.float64)
         
         # --- Step 2: Load variant files ---
-        matrices = []
-        all_feature_names = []
-        sample_lists = [list(phenotype.index)]
+        temp_dir = Path("temp")
+        filtered_matrix_path = temp_dir / "filtered_matrix.tsv.gz"
 
-        for vtype, vpath in config.variant_inputs:
-            logger.info("Loading variant: %s from %s", vtype, vpath)
-            if vtype == "burden":
-                if self.regions_path is None:
-                    raise ValueError("Burden variant type requires --regions path")
-                mat, feat_names, samp_names = load_burden(vpath, self.regions_path)
-            else:
-                loader = LOADERS[vtype]
-                kwargs = {
-                    "min_af": config.min_af,
-                    "max_af": config.max_af
-                }
+        if filtered_matrix_path.exists() and self.dump:
+            logger.info("Found existing filtered matrix at %s. Loading and skipping cleanup...", filtered_matrix_path)
+            variants_matrix_filtered = pd.read_csv(filtered_matrix_path, sep="\t", index_col=0, compression="gzip")
+            
+            X_dense = variants_matrix_filtered.values
+            feature_names = variants_matrix_filtered.columns.tolist()
+            common_samples = variants_matrix_filtered.index.tolist()
+            
+            corr_filter = CorrelationFilter(threshold=config.correlation_threshold)
+            cluster_path = temp_dir / "correlation_clusters.tsv"
+            if cluster_path.exists():
+                corr_filter.load(cluster_path)
+        else:
+            matrices = []
+            all_feature_names = []
+            sample_lists = [list(phenotype.index)]
+
+            for vtype, vpath in config.variant_inputs:
+                logger.info("Loading variant: %s from %s", vtype, vpath)
+                if vtype == "burden":
+                    if self.regions_path is None:
+                        raise ValueError("Burden variant type requires --regions path")
+                    mat, feat_names, samp_names = load_burden(vpath, self.regions_path)
+                else:
+                    
+                    loader = LOADERS[vtype]
+
+                    kwargs = {
+                     "min_af": config.min_af,
+                     "max_af": config.max_af
+                    }
+
+                if vtype == "burden":
+                    kwargs["regions_path"] = config.regions_path
 
                 mat, feat_names, samp_names = loader(vpath, **kwargs)
 
-            logger.info("  Loaded: %d samples x %d features", mat.shape[0], mat.shape[1])
-            matrices.append((mat, feat_names, samp_names))
-            sample_lists.append(samp_names)
+                logger.info("  Loaded: %d samples x %d features", mat.shape[0], mat.shape[1])
+                matrices.append((mat, feat_names, samp_names))
+                sample_lists.append(samp_names)
 
-        # --- Step 3: Align samples ---
-        print("step3 done")
-        common_samples = align_samples(*sample_lists)
-        logger.info("Common samples across all inputs: %d", len(common_samples))
+            # --- Step 3: Align samples ---
+            print("step3 done")
+            common_samples = align_samples(*sample_lists)
+            logger.info("Common samples across all inputs: %d", len(common_samples))
 
-        if len(common_samples) == 0:
-            raise ValueError("No common samples found across phenotype and variant files")
+            if len(common_samples) == 0:
+                raise ValueError("No common samples found across phenotype and variant files")
 
-        phenotype = phenotype.loc[common_samples]
+            phenotype = phenotype.loc[common_samples]
 
-        aligned_matrices = []
-        for mat, feat_names, samp_names in matrices:
-            mat_aligned = subset_matrix_to_samples(mat, samp_names, common_samples)
-            aligned_matrices.append((mat_aligned, feat_names))
+            aligned_matrices = []
+            for mat, feat_names, samp_names in matrices:
+                mat_aligned = subset_matrix_to_samples(mat, samp_names, common_samples)
+                aligned_matrices.append((mat_aligned, feat_names))
 
-        # Horizontal stack if multiple variant files
-        if len(aligned_matrices) == 1:
-            X_sparse = aligned_matrices[0][0]
-            feature_names = aligned_matrices[0][1]
-        else:
-            X_sparse = hstack([m for m, _ in aligned_matrices], format="csr")
-            feature_names = []
-            for _, fn in aligned_matrices:
-                feature_names.extend(fn)
+            # Horizontal stack if multiple variant files
+            if len(aligned_matrices) == 1:
+                X_sparse = aligned_matrices[0][0]
+                feature_names = aligned_matrices[0][1]
+            else:
+                X_sparse = hstack([m for m, _ in aligned_matrices], format="csr")
+                feature_names = []
+                for _, fn in aligned_matrices:
+                    feature_names.extend(fn)
 
-        logger.info("Combined matrix: %d samples x %d features", X_sparse.shape[0], X_sparse.shape[1])
+            logger.info("Combined matrix: %d samples x %d features", X_sparse.shape[0], X_sparse.shape[1])
 
-        # --- Step 4: Correlation filtering ---
-        logger.info("Correlation filtering (threshold: %.2f)", config.correlation_threshold)
-        corr_filter = CorrelationFilter(
-            threshold=config.correlation_threshold,
-            chunk_size=config.correlation_chunk_size,
-        )
-        X_dense, feature_names = corr_filter.fit_transform(X_sparse, feature_names)
-        logger.info("After correlation filtering: %d features (%d clusters)",
-                    len(feature_names), len(corr_filter.clusters))
+            # --- Step 4: Correlation filtering ---
+            logger.info("Correlation filtering (threshold: %.2f)", config.correlation_threshold)
+            corr_filter = CorrelationFilter(
+                threshold=config.correlation_threshold,
+                chunk_size=config.correlation_chunk_size,
+            )
+            X_dense, feature_names = corr_filter.fit_transform(X_sparse, feature_names)
+            logger.info("After correlation filtering: %d features (%d clusters)",
+                        len(feature_names), len(corr_filter.clusters))
 
-        corr_filter.save(out_dir / "correlation_clusters.tsv")
+            corr_filter.save(out_dir / "correlation_clusters.tsv")
+                
+            logger.info("Dumping filtered matrix to disk...")
+            variants_matrix_filtered = pd.DataFrame(
+                X_dense, 
+                index=common_samples, 
+                columns=feature_names
+            )
+
+            if self.dump:
+                temp_dir.mkdir(parents=True, exist_ok=True)
+                variants_matrix_filtered.to_csv(filtered_matrix_path, sep="\t", compression="gzip")
+                corr_filter.save(temp_dir / "correlation_clusters.tsv")
+                logger.info("Filtered matrix saved to %s", temp_dir / "filtered_matrix.tsv.gz")
 
         # --- Step 6: Train/val/test split ---
         lineages_path = os.path.join("data", "lineages_mlst.txt")
