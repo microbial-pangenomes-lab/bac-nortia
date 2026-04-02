@@ -46,48 +46,48 @@ class TestCLIArgumentParsing:
         assert result["variant_inputs"] == [("rtab", "features.Rtab")]
         assert result["output_path"] == "predictions.tsv"
 
-    def test_dump_flag_parsing(self):
-        """Test that --dump flag is correctly captured as True."""
+    def test_save_variants_flag_parsing(self):
+        """Test that --save-variants flag is correctly captured as True."""
         args = [
             "train",
             "--phenotype", "data.tsv",
             "--variant", "rtab:features.Rtab",
-            "--dump",
+            "--save-variants",
         ]
         result = parse_args(args)
-        assert result.get("dump") is True
+        assert result.get("save_variants") is True
 
-    def test_dump_default_is_false(self):
-        """Test that dump defaults to False when the flag is not provided."""
+    def test_save_variants_default_is_false(self):
+        """Test that save_variants defaults to False when the flag is not provided."""
         args = [
             "train",
             "--phenotype", "data.tsv",
             "--variant", "rtab:features.Rtab",
         ]
         result = parse_args(args)
-        assert result.get("dump") is False
+        assert result.get("save_variants") is False
 
 # ===========================================================================
 # Phylogeny and Splitting Options
 # ===========================================================================
 
-class TestPhylogenyOptions:
-    """Test phylogeny-related splitting options like --stdiv."""
+class TestClustersOptions:
+    """Test cluster-related splitting options like --clusters."""
 
-    def test_stdiv_flag_parsing(self):
-        """Test that --stdiv flag is correctly captured as True for grouped splitting."""
+    def test_clusters_flag_parsing(self):
+        """Test that --clusters flag is correctly captured for grouped splitting."""
         args = [
             "train",
             "--phenotype", "data/data.tsv",
             "--variant", "rtab:data/features.Rtab",
-            "--stdiv",
+            "--clusters", "data/clusters.txt",
         ]
         result = parse_args(args)
-        # This boolean triggers the phylogeny-aware logic in the pipeline
-        assert result.get("stdiv") is True
+        # This should trigger the phylogeny-aware logic in the pipeline
+        assert result.get("clusters_path") == "data/clusters.txt"
 
-    def test_stdiv_default_is_false(self):
-        """Test that stdiv defaults to False when the flag is not provided."""
+    def test_clusters_default_is_none(self):
+        """Test that clusters defaults to None when the flag is not provided."""
         args = [
             "train",
             "--phenotype", "data/data.tsv",
@@ -95,7 +95,7 @@ class TestPhylogenyOptions:
         ]
         result = parse_args(args)
         # Default behavior should be standard random/stratified split
-        assert result.get("stdiv") in [False, None]
+        assert result.get("clusters_path") is None
 
 # ===========================================================================
 # Variant and Phenotype Handling
@@ -145,8 +145,8 @@ class TestCLIIntegration:
             "--phenotype-column", " ".join(best_drugs),
             "--use-gpu",
             "--n-jobs", "10",
-            "--stdiv",
-            "--dump",
+            "--clusters", str(data_dir / "clusters.txt"),
+            "--save-variants",
             "--min-af", "0.05"
         ]
         
@@ -154,8 +154,8 @@ class TestCLIIntegration:
         
         # Verify pipeline-critical parameters
         assert result["output_dir"] == out_dir
-        assert result["stdiv"] is True
-        assert result["dump"] is True
+        assert result["clusters_path"] == str(data_dir / "clusters.txt")
+        assert result["save_variants"] is True
         assert result["n_jobs"] == 10
         assert result["use_gpu"] is True
         assert result["min_af"] == 0.05
@@ -168,19 +168,19 @@ class TestCLIIntegration:
 class TestCLIWithMockExecution:
     """Test the main entry point with mocked pipeline components."""
 
-    def test_train_execution_with_stdiv(self, tmp_path, data_dir):
-        """Test train execution flow with phylogeny splitting enabled."""
+    def test_train_execution_with_clusters(self, tmp_path, data_dir):
+        """Test train execution flow with cluster splitting enabled."""
         args = [
             "train",
             "--phenotype", str(data_dir / "data.tsv"),
             "--variant", f"rtab:{data_dir / 'gene_presence_absence.Rtab'}",
-            "--stdiv",
-            "--dump",
+            "--clusters", str(data_dir / "clusters.txt"),
+            "--save-variants",
             "--output-dir", str(tmp_path / "output"),
             "--no-shap",
         ]
         
-        # Mock NortiaPipeline to ensure it receives the correct 'stdiv' and 'dump' config
+        # Mock NortiaPipeline to ensure it receives the correct 'clusters' config
         with patch('bac_nortia.pipeline.NortiaPipeline') as mock_pipeline:
             from bac_nortia.__main__ import main
             with patch('sys.argv', ['bac-nortia'] + args):
@@ -193,9 +193,36 @@ class TestCLIWithMockExecution:
             mock_pipeline.assert_called_once()
             
             # call_args[0] sono gli argomenti posizionali (es. config)
-            # call_args[1] sono gli argomenti keyword (es. regions_path, skip_shap, dump)
+            # call_args[1] sono gli argomenti keyword (es. regions_path, skip_shap, save_variants)
             call_args_pos = mock_pipeline.call_args[0][0]
             call_args_kw = mock_pipeline.call_args[1]
             
-            assert getattr(call_args_pos, "stdiv", False) is True
-            assert call_args_kw.get("dump") is True
+            # Check that clusters_path is passed correctly
+            assert call_args_kw.get("clusters_path") == str(data_dir / "clusters.txt")
+            assert call_args_kw.get("save_variants") is True
+
+    def test_save_variants_with_custom_output_directory(self, tmp_path, data_dir):
+        """Test that --save-variants flag saves files to the custom output directory."""
+        custom_output_dir = tmp_path / "custom_output"
+        args = [
+            "train",
+            "--phenotype", str(data_dir / "data.tsv"),
+            "--variant", f"rtab:{data_dir / 'gene_presence_absence.Rtab'}",
+            "--save-variants",
+            "--output-dir", str(custom_output_dir),
+            "--no-shap",
+        ]
+
+        with patch('bac_nortia.pipeline.NortiaPipeline') as mock_pipeline:
+            from bac_nortia.__main__ import main
+            with patch('sys.argv', ['bac-nortia'] + args):
+                try:
+                    main()
+                except SystemExit:
+                    pass
+
+            call_args_kw = mock_pipeline.call_args[1]
+            assert call_args_kw.get("save_variants") is True
+
+            # Verify that the output directory is passed correctly
+            assert mock_pipeline.call_args[0][0].output_dir == str(custom_output_dir)

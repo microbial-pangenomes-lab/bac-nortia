@@ -70,9 +70,9 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--phenotype-column", default=None, help="Phenotype column name (default: last column)")
     train.add_argument("--regions", default=None, help="Regions TSV for burden analysis")
     train.add_argument("--config", default=None, help="Path to YAML config file")
-    train.add_argument("--dump", action="store_true", help="Dump filtered variants file and loads it on the second run skipping the filtering")
-    train.add_argument("--stdiv", default=False, action=_ExplicitBool, 
-                       help="Divide the samples by Sequence Type (ST) to avoid overlap")
+    train.add_argument("--save-variants", action="store_true", help="Save filtered variants file and load it on subsequent runs skipping the filtering")
+    train.add_argument("--clusters", default=None, 
+                       help="Path to clusters file for grouped splitting. Format: TSV with Sample and Cluster columns. Ensures samples from same cluster don't overlap across splits")
 
     # Preprocessing overrides
     train.add_argument("--min-af", type=float, default=0.01, action=_Explicit)
@@ -157,13 +157,16 @@ def parse_args(argv: list[str] | None = None) -> dict:
             ("use_gpu", "use_gpu"),
             ("shap_cluster_handling", "shap_cluster_handling"),
             ("shap_importance_threshold", "shap_importance_threshold"),
-            ("stdiv", "stdiv"),
         ]:
             if cli_name in explicit:
                 overrides[config_name] = getattr(args, cli_name)
+        
+        # Handle clusters path
+        if args.clusters is not None:
+            overrides["clusters_path"] = args.clusters
         overrides["skip_shap"] = args.no_shap
         overrides["config_path"] = args.config
-        overrides["dump"] = args.dump
+        overrides["save_variants"] = args.save_variants
 
         # Parse model hyperparameters if provided
         if args.model_params:

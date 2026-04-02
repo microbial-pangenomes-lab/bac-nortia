@@ -53,13 +53,15 @@ class NortiaPipeline:
         self,
         config: NortiaConfig,
         regions_path: str | None = None,
+        clusters_path: str | None = None,
         skip_shap: bool = False,
-        dump: bool = False,
+        save_variants: bool = False,
     ):
         self.config = config
         self.regions_path = regions_path
+        self.clusters_path = clusters_path
         self.skip_shap = skip_shap
-        self.dump = dump
+        self.save_variants = save_variants
 
     def run(self) -> None:
         config = self.config
@@ -85,10 +87,10 @@ class NortiaPipeline:
         y = phenotype.values.astype(np.float64)
         
         # --- Step 2: Load variant files ---
-        temp_dir = Path("temp")
-        filtered_matrix_path = temp_dir / "filtered_matrix.tsv.gz"
+        dump_dir = out_dir if self.save_variants else Path("temp")
+        filtered_matrix_path = dump_dir / "filtered_matrix.tsv.gz"
 
-        if filtered_matrix_path.exists() and self.dump:
+        if filtered_matrix_path.exists() and self.save_variants:
             logger.info("Found existing filtered matrix at %s. Loading and skipping cleanup...", filtered_matrix_path)
             variants_matrix_filtered = pd.read_csv(filtered_matrix_path, sep="\t", index_col=0, compression="gzip")
             
@@ -97,7 +99,7 @@ class NortiaPipeline:
             common_samples = variants_matrix_filtered.index.tolist()
             
             corr_filter = CorrelationFilter(threshold=config.correlation_threshold)
-            cluster_path = temp_dir / "correlation_clusters.tsv"
+            cluster_path = dump_dir / "correlation_clusters.tsv"
             if cluster_path.exists():
                 corr_filter.load(cluster_path)
         else:
@@ -175,24 +177,21 @@ class NortiaPipeline:
                 columns=feature_names
             )
 
-            if self.dump:
-                temp_dir.mkdir(parents=True, exist_ok=True)
+            if self.save_variants:
+                dump_dir.mkdir(parents=True, exist_ok=True)
                 variants_matrix_filtered.to_csv(filtered_matrix_path, sep="\t", compression="gzip")
-                corr_filter.save(temp_dir / "correlation_clusters.tsv")
-                logger.info("Filtered matrix saved to %s", temp_dir / "filtered_matrix.tsv.gz")
+                corr_filter.save(dump_dir / "correlation_clusters.tsv")
+                logger.info("Filtered matrix saved to %s", filtered_matrix_path)
 
         # --- Step 6: Train/val/test split ---
         stratify = task_type == "binary"
-        stdiv_active = getattr(config, "stdiv", False)
-        
-        if stdiv_active:
-            lineages_path = os.path.join("data", "lineages_mlst.txt")
-            logger.info("Loading lineages from %s", lineages_path)
-            lineages_df = pd.read_csv(lineages_path, sep="\t", header=None, names=["Sample", "ST"])
-            st_map = dict(zip(lineages_df["Sample"], lineages_df["ST"]))
-            logger.info("Applying Grouped Split: ensuring clusters (ST) do not overlap")
+        if self.clusters_path is not None:
+            logger.info("Loading clusters from %s", self.clusters_path)
+            clusters_df = pd.read_csv(self.clusters_path, sep="\t", header=None, names=["Sample", "Cluster"])
+            cluster_map = dict(zip(clusters_df["Sample"], clusters_df["Cluster"]))
+            logger.info("Applying Grouped Split: ensuring clusters do not overlap")
             sample_names = list(phenotype.index)
-            groups = np.array([st_map.get(name, name) for name in sample_names])
+            groups = np.array([cluster_map.get(name, name) for name in sample_names])
             
             split = split_data_grouped(
                 X_dense, y,

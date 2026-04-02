@@ -252,6 +252,54 @@ run_test "Train with custom resource settings" \
     --output-dir $TRAIN_OUTPUT_DIR/train_custom_resources \
     --no-shap"
 
+# Test 16: Test clusters functionality for grouped splitting
+if [ -f "$TEST_DATA_DIR/clusters.txt" ]; then
+    run_test "Train with clusters for grouped splitting" \
+    "bac-nortia train \
+        --phenotype $TEST_DATA_DIR/data.tsv \
+        --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+        --phenotype-column phenotype \
+        --clusters $TEST_DATA_DIR/clusters.txt \
+        --n-optuna-trials 1 \
+        --cv-folds 2 \
+        --output-dir $TRAIN_OUTPUT_DIR/train_with_clusters \
+        --no-shap"
+fi
+
+# Test 17: Test save-variants flag with custom output directory
+run_test "Train with save-variants flag and custom output directory" \
+"bac-nortia train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+    --phenotype-column phenotype \
+    --save-variants \
+    --output-dir $TRAIN_OUTPUT_DIR/train_with_save_variants \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --no-shap"
+
+# Verify that the filtered matrix file is created in the correct location
+if [ -f "$TRAIN_OUTPUT_DIR/train_with_save_variants/filtered_matrix.tsv.gz" ]; then
+    echo -e "${GREEN}✓ Saved variants matrix found in correct location${NC}"
+else
+    echo -e "${RED}✗ Saved variants matrix not found in expected location${NC}"
+    FAILED_TESTS=$((FAILED_TESTS + 1))
+fi
+
+# Test 18: Test that saved variants file can be loaded in subsequent run
+if [ -f "$TRAIN_OUTPUT_DIR/train_with_save_variants/filtered_matrix.tsv.gz" ]; then
+    run_test "Train with existing saved variants file (second run)" \
+    "bac-nortia train \
+        --phenotype $TEST_DATA_DIR/data.tsv \
+        --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+        --phenotype-column phenotype \
+        --save-variants \
+        --output-dir $TRAIN_OUTPUT_DIR/train_with_save_variants_second_run \
+        --n-optuna-trials 1 \
+        --cv-folds 2 \
+        --no-shap"
+fi
+
 # Summary
 echo -e "\n${YELLOW}=== Integration Test Summary ===${NC}"
 echo -e "Total tests: $TOTAL_TESTS"
