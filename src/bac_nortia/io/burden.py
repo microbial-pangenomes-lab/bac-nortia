@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import array
 from scipy.sparse import lil_matrix, csr_matrix
 from tqdm import tqdm
 
@@ -32,48 +33,87 @@ def _parse_regions(regions_path: str) -> list[tuple[str, str, int, int]]:
 def load_burden(
     vcf_path: str,
     regions_path: str,
+    min_af: float = 0.0,
+    max_af: float = 1.0,
 ) -> tuple[csr_matrix, list[str], list[str]]:
-    """Build a gene burden matrix from rare VCF and region definitions.
+    """Build a gene burden matrix from VCF and region definitions.
 
-    For each gene region, any variant within that region in a sample → 1.
+       For each gene region, variants are first filtered by Allele Frequency (AF) 
+       and invariance. Any passing variant within that region in a sample → 1.
 
-    Returns:
-        Tuple of (matrix, gene_names, sample_names) where matrix is
-        samples-as-rows.
+       Returns:
+           Tuple of (matrix, gene_names, sample_names) where matrix is
+           samples-as-rows.
     """
+    
     regions = _parse_regions(regions_path)
 
     vcf = pysam.VariantFile(vcf_path)
     sample_names = [str(s) for s in vcf.header.samples]
     n_samples = len(sample_names)
-    sample_to_idx = {s: i for i, s in enumerate(sample_names)}
 
     gene_names = []
-    n_genes = len(regions)
+    
+    # Use memory-efficient buffers for sparse matrix construction (from rtab.py)
+    data_buffer = array.array("b") 
+    indices_buffer = array.array("I")
+    indptr = array.array("Q", [0])
 
-    # Use LIL for efficient row-by-row construction
-    mat = lil_matrix((n_genes, n_samples), dtype=np.float32)
-
-    for g_idx, (gene_name, chrom, start, end) in enumerate(tqdm(regions, desc="Building burden matrix")):
-        gene_names.append(gene_name)
+    for gene_name, chrom, start, end in tqdm(regions, desc="Building burden matrix"):
+        # Track which samples have a variant in this gene region
+        # Use a set to handle the 'burden' logic (any variant in region -> 1)
+        samples_with_burden = set()
+        
         try:
             for variant in vcf.fetch(chrom, start, end):
                 if variant.alts is None:
                     continue
+                
+                # Identify samples carrying the variant (dominant encoding)
+                variant_indices = []
                 for j, sample in enumerate(variant.samples.values()):
                     gt = sample.get("GT", (None,))
                     if gt is None:
                         continue
-                    for allele in gt:
-                        if allele is not None and allele != 0:
-                            mat[g_idx, j] = 1
-                            break
+                    if any(allele is not None and allele != 0 for allele in gt):
+                        variant_indices.append(j)
+
+                # Calculate Allele Frequency for the individual variant
+                row_sum = len(variant_indices)
+                af = row_sum / n_samples
+
+                # Filter variant by AF and remove invariants
+                if not (min_af <= af <= max_af and 0 < row_sum < n_samples):
+                    continue
+
+                # If variant passes filter, add these samples to the gene burden set
+                samples_with_burden.update(variant_indices)
+                
         except ValueError:
             # Region not found in VCF (different contig naming, etc.)
             pass
 
+        # If the gene has any burden after filtering, record it
+        if samples_with_burden:
+            gene_names.append(gene_name)
+            for s_idx in sorted(list(samples_with_burden)):
+                indices_buffer.append(s_idx)
+                data_buffer.append(1)
+            indptr.append(len(indices_buffer))
+
     vcf.close()
 
-    # Convert to CSR and transpose to samples-as-rows
-    mat = mat.tocsr().T.tocsr()
-    return mat, gene_names, sample_names
+    n_genes_filtered = len(gene_names)
+    if n_genes_filtered == 0:
+        raise ValueError(f"No genes passed filters in {vcf_path}")
+
+    # Build CSR matrix using buffers (Feature-by-Sample)
+    mat = csr_matrix(
+        (np.frombuffer(data_buffer, dtype=np.int8), 
+         np.frombuffer(indices_buffer, dtype=np.uint32), 
+         np.frombuffer(indptr, dtype=np.uint64)),
+        shape=(n_genes_filtered, n_samples),
+    )
+
+    # Transpose to samples-as-rows
+    return mat.T.tocsr(), gene_names, sample_names

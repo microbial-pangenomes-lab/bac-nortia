@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-
+import torch
+import gc
 import numpy as np
 import optuna
 from sklearn.metrics import f1_score, make_scorer, mean_squared_error
@@ -22,7 +23,7 @@ def tune_model(
     task_type: str = "binary",
     n_trials: int = 50,
     cv_folds: int = 5,
-    seed: int = 42,
+    seed: int | None = None,
     hyperparams_config: dict | None = None,
     **model_kwargs,
 ) -> tuple[BaseModel, optuna.Study]:
@@ -75,6 +76,18 @@ def tune_model(
             else:
                 preds = model_cv.predict(X_vl)
                 scores.append(-mean_squared_error(y_vl, preds))
+            
+            del model_cv
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        
+        try:
+            del model_cv
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except: pass
 
         return float(np.mean(scores))
 

@@ -4,16 +4,27 @@ from __future__ import annotations
 
 import pickle
 from pathlib import Path
-
+import torch
+import logging
 import numpy as np
 import xgboost as xgb
 
 from bac_nortia.models.base import BaseModel
 
+logger = logging.getLogger(__name__)
 
 class XGBoostModel(BaseModel):
-    def __init__(self, task_type: str = "binary", seed: int = 42, n_jobs: int = 1, hyperparams_config: dict | None = None, **kwargs):
+    def __init__(self, task_type: str = "binary", seed: int | None = None, n_jobs: int = 1, hyperparams_config: dict | None = None, **kwargs):
         super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
+        
+        use_gpu = kwargs.pop("use_gpu", False)
+
+        device = "cuda" if use_gpu and torch.cuda.is_available() else "cpu"
+        
+        if use_gpu and device == "cpu": 
+            logger.info("GPU not available, falling back to CPU")
+            device = "cpu"
+        
         self.n_jobs = n_jobs
         self.params = {
             "n_estimators": 500,
@@ -24,12 +35,16 @@ class XGBoostModel(BaseModel):
             "colsample_bytree": 0.8,
             "gamma": 0,
             "tree_method": "hist",
-            "random_state": seed,
+            "device": device,
             "n_jobs": n_jobs,
             "verbosity": 0,
         }
+        if seed is not None:
+            self.params["random_state"] = seed
+        
         self.params.update(kwargs)
         self.model = None
+        
 
     def _build_model(self, scale_pos_weight: float | None = None):
         params = dict(self.params)

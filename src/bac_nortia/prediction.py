@@ -9,9 +9,8 @@ from pathlib import Path
 import numpy as np
 from scipy.sparse import hstack, issparse
 
-from bac_nortia.io.rtab import load_rtab
+from bac_nortia.io.rtab_panfeed import load_rtab_panfeed
 from bac_nortia.io.vcf import load_vcf
-from bac_nortia.io.panfeed import load_panfeed
 from bac_nortia.io.burden import load_burden
 from bac_nortia.io.utils import align_samples, subset_matrix_to_samples
 from bac_nortia.preprocessing.filtering import filter_by_af
@@ -22,10 +21,15 @@ from bac_nortia.evaluation.reports import save_predictions
 logger = logging.getLogger(__name__)
 
 LOADERS = {
-    "rtab": lambda path, **kw: load_rtab(path),
-    "vcf": lambda path, **kw: load_vcf(path),
-    "panfeed": lambda path, **kw: load_panfeed(path),
-    "burden": lambda path, regions_path=None, **kw: load_burden(path, regions_path),
+    "rtab": lambda path, min_af, max_af, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af),
+    "vcf": lambda path, min_af, max_af, **kw: load_vcf(path, min_af=min_af, max_af=max_af),
+    "panfeed": lambda path, min_af, max_af, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af),
+    "burden": lambda path, min_af, max_af, regions_path=None, **kw: load_burden(
+        path, 
+        regions_path=regions_path, 
+        min_af=min_af, 
+        max_af=max_af
+    ),
 }
 
 
@@ -102,15 +106,22 @@ class PredictionPipeline:
         all_feature_names = []
         sample_lists = []
 
+        min_af = self.training_metadata["min_af"]
+        max_af = self.training_metadata["max_af"]
+
         for vtype, vpath in variant_inputs:
             logger.info("Loading variant: %s from %s", vtype, vpath)
             if vtype == "burden":
                 if self.regions_path is None:
                     raise ValueError("Burden variant type requires regions_path")
-                mat, feat_names, samp_names = load_burden(vpath, self.regions_path)
+                mat, feat_names, samp_names = load_burden(
+                    vpath, self.regions_path, min_af=min_af, max_af=max_af
+                )
             else:
                 loader = LOADERS[vtype]
-                mat, feat_names, samp_names = loader(vpath)
+                mat, feat_names, samp_names = loader(
+                    vpath, min_af=min_af, max_af=max_af
+                )
 
             logger.info("  Loaded: %d samples x %d features", mat.shape[0], mat.shape[1])
             matrices.append((mat, feat_names, samp_names))

@@ -3,17 +3,27 @@
 from __future__ import annotations
 
 import pickle
+import warnings
 from pathlib import Path
-
+import torch
 import numpy as np
 import lightgbm as lgb
-
+import logging
 from bac_nortia.models.base import BaseModel
 
+logger = logging.getLogger(__name__)
 
 class LightGBMModel(BaseModel):
-    def __init__(self, task_type: str = "binary", seed: int = 42, n_jobs: int = 1, hyperparams_config: dict | None = None, **kwargs):
+    def __init__(self, task_type: str = "binary", seed: int | None = None, n_jobs: int = 1, hyperparams_config: dict | None = None, **kwargs):
         super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
+        
+        use_gpu = kwargs.pop("use_gpu", False)
+        device = "gpu" if use_gpu and torch.cuda.is_available() else "cpu"
+
+        if use_gpu and device == "cpu": 
+            logger.info("GPU not available, falling back to CPU")
+            device = "cpu"
+            
         self.n_jobs = n_jobs
         self.params = {
             "n_estimators": 500,
@@ -23,10 +33,13 @@ class LightGBMModel(BaseModel):
             "min_child_samples": 20,
             "subsample": 0.8,
             "colsample_bytree": 0.8,
-            "random_state": seed,
             "n_jobs": n_jobs,
             "verbosity": -1,
+            "device": device,
         }
+        if seed is not None:
+            self.params["random_state"] = seed
+
         self.params.update(kwargs)
         self.model = None
 
@@ -44,6 +57,7 @@ class LightGBMModel(BaseModel):
 
     def fit(self, X_train, y_train, X_val=None, y_val=None):
         self._build_model()
+            
         fit_params = {}
         if X_val is not None and y_val is not None:
             fit_params["eval_set"] = [(X_val, y_val)]
@@ -51,12 +65,16 @@ class LightGBMModel(BaseModel):
         self.model.fit(X_train, y_train, **fit_params)
 
     def predict(self, X):
-        return self.model.predict(X)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            return self.model.predict(X)
 
     def predict_proba(self, X):
-        if self.task_type == "binary":
-            return self.model.predict_proba(X)[:, 1]
-        return None
+            if self.task_type == "binary":
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    return self.model.predict_proba(X)[:, 1]
+            return None
 
     def get_optuna_params(self, trial) -> dict:
         """Return Optuna-suggested hyperparameters, respecting hyperparams_config."""

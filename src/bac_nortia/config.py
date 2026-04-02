@@ -29,7 +29,7 @@ class NortiaConfig:
     # Data splitting
     test_size: float = 0.2
     val_size: float = 0.1
-    random_seed: int = 42
+    random_seed: int | None = None
 
     # Model
     model: str = "xgboost"

@@ -7,6 +7,7 @@ import pickle
 from pathlib import Path
 
 import numpy as np
+import torch
 from scipy.sparse import issparse
 
 from bac_nortia.models.base import BaseModel
@@ -14,19 +15,24 @@ from bac_nortia.models.base import BaseModel
 
 class TabNetModel(BaseModel):
     # TabNet doesn't support n_jobs parameter
-    def __init__(self, task_type: str = "binary", seed: int = 42, hyperparams_config: dict | None = None, **kwargs):
+    def __init__(self, task_type: str = "binary", seed: int | None = None, hyperparams_config: dict | None = None, **kwargs):
         super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
+        
+        self.use_gpu = kwargs.pop("use_gpu", False)
+        
         # TabNet doesn't support n_jobs, filter it out
         kwargs = {k: v for k, v in kwargs.items() if k != 'n_jobs'}
+        
         self.params = {
             "n_d": 8,
             "n_a": 8,
             "n_steps": 3,
             "gamma": 1.3,
             "lambda_sparse": 1e-3,
-            "seed": seed,
             "verbose": 0,
         }
+        if seed is not None:
+            self.params["seed"] = seed
         self.params.update(kwargs)
         self.model = None
 
@@ -42,6 +48,12 @@ class TabNetModel(BaseModel):
         y_train = np.asarray(y_train)
 
         params = dict(self.params)
+        
+        if self.use_gpu and torch.cuda.is_available():
+            params["device_name"] = "cuda"
+        else:
+            params["device_name"] = "cpu"
+
         if self.task_type == "binary":
             self.model = TabNetClassifier(**params)
         else:
@@ -51,8 +63,8 @@ class TabNetModel(BaseModel):
         fit_kwargs = {
             "max_epochs": 100,
             "patience": 15,
-            "batch_size": min(256, len(y_train)),
-            "virtual_batch_size": min(128, len(y_train)),
+            "batch_size": min(128, len(y_train)),
+            "virtual_batch_size": min(64, len(y_train)),
         }
 
         if X_val is not None and y_val is not None:

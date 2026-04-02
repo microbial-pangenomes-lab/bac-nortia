@@ -11,7 +11,7 @@ import numpy as np
 class BaseModel(ABC):
     """Abstract base class for all bac-nortia model wrappers."""
 
-    def __init__(self, task_type: str = "binary", seed: int = 42, hyperparams_config: dict | None = None):
+    def __init__(self, task_type: str = "binary", seed: int | None = None, hyperparams_config: dict | None = None):
         """Initialize model base.
 
         Args:

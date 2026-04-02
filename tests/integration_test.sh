@@ -28,8 +28,8 @@ run_test() {
     echo -e "\n${YELLOW}=== Running test: $test_name ===${NC}"
     echo -e "${YELLOW}Command: $command${NC}"
     
-    # Run the command
-    if eval "$command"; then
+    # Run the command with uv
+    if uv run python -m bac_nortia ${command}; then
         echo -e "${GREEN}✓ Test passed: $test_name${NC}"
         PASSED_TESTS=$((PASSED_TESTS + 1))
         return 0
@@ -50,8 +50,8 @@ test_error_handling() {
     echo -e "\n${YELLOW}=== Testing error handling: $test_name ===${NC}"
     echo -e "${YELLOW}Command: $command${NC}"
     
-    # Run the command and expect it to fail
-    if eval "$command" 2>/dev/null; then
+    # Run the command with uv and expect it to fail
+    if uv run python -m bac_nortia ${command} 2>/dev/null; then
         echo -e "${RED}✗ Error handling test failed: $test_name (command should have failed but succeeded)${NC}"
         FAILED_TESTS=$((FAILED_TESTS + 1))
         return 1
@@ -75,7 +75,7 @@ echo -e "Temporary output directory: $TEMP_DIR"
 
 # Test 1: Basic train command with rtab data
 run_test "Train with rtab data (xgboost)" \
-"bac-nortia train \
+"train \
     --phenotype $TEST_DATA_DIR/data.tsv \
     --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
     --phenotype-column phenotype \
@@ -86,7 +86,7 @@ run_test "Train with rtab data (xgboost)" \
 
 # Test 2: Train with different model (catboost)
 run_test "Train with rtab data (catboost)" \
-"bac-nortia train \
+"train \
     --phenotype $TEST_DATA_DIR/data.tsv \
     --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
     --phenotype-column phenotype \
@@ -98,7 +98,7 @@ run_test "Train with rtab data (catboost)" \
 
 # Test 3: Train with different model (lightgbm)
 run_test "Train with rtab data (lightgbm)" \
-"bac-nortia train \
+"train \
     --phenotype $TEST_DATA_DIR/data.tsv \
     --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
     --phenotype-column phenotype \
@@ -110,7 +110,7 @@ run_test "Train with rtab data (lightgbm)" \
 
 # Test 4: Train with preprocessing overrides
 run_test "Train with custom preprocessing parameters" \
-"bac-nortia train \
+"train \
     --phenotype $TEST_DATA_DIR/data.tsv \
     --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
     --phenotype-column phenotype \
@@ -125,7 +125,7 @@ run_test "Train with custom preprocessing parameters" \
 # Test 5: Train with multiple variant types (if available)
 if [ -f "$TEST_DATA_DIR/hashes_to_patterns.tsv" ]; then
     run_test "Train with multiple variant types (rtab + panfeed)" \
-    "bac-nortia train \
+    "train \
         --phenotype $TEST_DATA_DIR/data.tsv \
         --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
         --variant panfeed:$TEST_DATA_DIR/hashes_to_patterns.tsv \
@@ -139,7 +139,7 @@ fi
 # Test 6: Predict using a trained model (if training succeeded)
 if [ -d "$TRAIN_OUTPUT_DIR/train_rtab_xgboost" ]; then
     run_test "Predict using trained model" \
-    "bac-nortia predict \
+    "predict \
         --model-path $TRAIN_OUTPUT_DIR/train_rtab_xgboost \
         --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
         --output $PREDICT_OUTPUT_DIR/predictions.tsv"
@@ -148,7 +148,7 @@ fi
 # Test 7: Predict with allow-missing-variants flag
 if [ -d "$TRAIN_OUTPUT_DIR/train_rtab_xgboost" ]; then
     run_test "Predict with allow-missing-variants" \
-    "bac-nortia predict \
+    "predict \
         --model-path $TRAIN_OUTPUT_DIR/train_rtab_xgboost \
         --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
         --output $PREDICT_OUTPUT_DIR/predictions_missing_allowed.tsv \
@@ -157,7 +157,7 @@ fi
 
 # Test 8: Error handling - missing phenotype file
 test_error_handling "Missing phenotype file" \
-"bac-nortia train \
+"train \
     --phenotype /nonexistent/phenotypes.tsv \
     --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
     --phenotype-column phenotype \
@@ -168,7 +168,7 @@ test_error_handling "Missing phenotype file" \
 
 # Test 9: Error handling - missing variant file
 test_error_handling "Missing variant file" \
-"bac-nortia train \
+"train \
     --phenotype $TEST_DATA_DIR/data.tsv \
     --variant rtab:/nonexistent/variants.Rtab \
     --phenotype-column phenotype \
@@ -179,7 +179,7 @@ test_error_handling "Missing variant file" \
 
 # Test 10: Error handling - invalid variant type
 test_error_handling "Invalid variant type" \
-"bac-nortia train \
+"train \
     --phenotype $TEST_DATA_DIR/data.tsv \
     --variant invalid_type:$TEST_DATA_DIR/gene_presence_absence.Rtab \
     --phenotype-column phenotype \
@@ -190,7 +190,7 @@ test_error_handling "Invalid variant type" \
 
 # Test 11: Error handling - missing required arguments
 test_error_handling "Missing required phenotype argument" \
-"bac-nortia train \
+"train \
     --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
     --n-optuna-trials 1 \
     --cv-folds 2 \
@@ -200,7 +200,7 @@ test_error_handling "Missing required phenotype argument" \
 # Test 12: Test TabPFN model (only if tabpfn is installed)
 if python -c "import tabpfn" 2>/dev/null; then
     run_test "Train with TabPFN model" \
-    "bac-nortia train \
+    "train \
         --phenotype $TEST_DATA_DIR/data.tsv \
         --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
         --phenotype-column phenotype \
@@ -215,7 +215,7 @@ fi
 
 # Test 13: Test TabNet model
 run_test "Train with TabNet model" \
-"bac-nortia train \
+"train \
     --phenotype $TEST_DATA_DIR/data.tsv \
     --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
     --phenotype-column phenotype \
@@ -227,7 +227,7 @@ run_test "Train with TabNet model" \
 
 # Test 14: Test with custom model parameters
 run_test "Train with custom model parameters" \
-"bac-nortia train \
+"train \
     --phenotype $TEST_DATA_DIR/data.tsv \
     --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
     --phenotype-column phenotype \
@@ -241,7 +241,7 @@ run_test "Train with custom model parameters" \
 
 # Test 15: Test with different resource settings
 run_test "Train with custom resource settings" \
-"bac-nortia train \
+"train \
     --phenotype $TEST_DATA_DIR/data.tsv \
     --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
     --phenotype-column phenotype \
@@ -251,6 +251,77 @@ run_test "Train with custom resource settings" \
     --cv-folds 2 \
     --output-dir $TRAIN_OUTPUT_DIR/train_custom_resources \
     --no-shap"
+
+# Test 16: Test clusters functionality for grouped splitting
+if [ -f "$TEST_DATA_DIR/clusters.txt" ]; then
+    run_test "Train with clusters for grouped splitting" \
+    "train \
+        --phenotype $TEST_DATA_DIR/data.tsv \
+        --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+        --phenotype-column phenotype \
+        --clusters $TEST_DATA_DIR/clusters.txt \
+        --n-optuna-trials 1 \
+        --cv-folds 2 \
+        --output-dir $TRAIN_OUTPUT_DIR/train_with_clusters \
+        --no-shap"
+fi
+
+# Test 17: Test save-variants flag with custom output directory
+run_test "Train with save-variants flag and custom output directory" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+    --phenotype-column phenotype \
+    --save-variants \
+    --output-dir $TRAIN_OUTPUT_DIR/train_with_save_variants \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --no-shap"
+
+# Test 18: Test that random-seed is optional (no seed by default)
+run_test "Train without random-seed (should work without seed)" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+    --phenotype-column phenotype \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --output-dir $TRAIN_OUTPUT_DIR/train_no_seed \
+    --no-shap"
+
+# Test 19: Test that random-seed can be explicitly set
+run_test "Train with explicit random-seed" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+    --phenotype-column phenotype \
+    --random-seed 42 \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --output-dir $TRAIN_OUTPUT_DIR/train_with_seed \
+    --no-shap"
+
+# Verify that the filtered matrix file is created in the correct location
+if [ -f "$TRAIN_OUTPUT_DIR/train_with_save_variants/filtered_matrix.tsv.gz" ]; then
+    echo -e "${GREEN}✓ Saved variants matrix found in correct location${NC}"
+else
+    echo -e "${RED}✗ Saved variants matrix not found in expected location${NC}"
+    FAILED_TESTS=$((FAILED_TESTS + 1))
+fi
+
+# Test 18: Test that saved variants file can be loaded in subsequent run
+if [ -f "$TRAIN_OUTPUT_DIR/train_with_save_variants/filtered_matrix.tsv.gz" ]; then
+    run_test "Train with existing saved variants file (second run)" \
+    "train \
+        --phenotype $TEST_DATA_DIR/data.tsv \
+        --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+        --phenotype-column phenotype \
+        --save-variants \
+        --output-dir $TRAIN_OUTPUT_DIR/train_with_save_variants_second_run \
+        --n-optuna-trials 1 \
+        --cv-folds 2 \
+        --no-shap"
+fi
 
 # Summary
 echo -e "\n${YELLOW}=== Integration Test Summary ===${NC}"

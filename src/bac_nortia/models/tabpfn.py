@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import pickle
 from pathlib import Path
-
+import torch
+import os
 import numpy as np
 from scipy.sparse import issparse
 from sklearn.feature_selection import mutual_info_classif
@@ -22,13 +23,14 @@ class TabPFNModel(BaseModel):
     before fitting, since TabPFN has strict feature limits.
     """
 
-    def __init__(self, task_type: str = "binary", seed: int = 42, max_features: int = 100, hyperparams_config: dict | None = None, **kwargs):
+    def __init__(self, task_type: str = "binary", seed: int | None = None, max_features: int = 100, hyperparams_config: dict | None = None, **kwargs):
         if task_type != "binary":
             logger.warning("TabPFN only supports binary classification. Falling back to binary.")
             task_type = "binary"
         super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
         # TabPFN doesn't use n_jobs, it handles parallelization internally
         # Filter out n_jobs from kwargs if present
+        self.use_gpu = kwargs.pop("use_gpu", False)
         self.max_features = max_features
         self.selected_features: np.ndarray | None = None
         self.model = None
@@ -44,7 +46,7 @@ class TabPFNModel(BaseModel):
         if X.shape[1] <= self.max_features:
             self.selected_features = np.arange(X.shape[1])
             return X
-        mi = mutual_info_classif(X, y, random_state=self.seed)
+        mi = mutual_info_classif(X, y, random_state=self.seed if self.seed is not None else None)
         self.selected_features = np.argsort(mi)[-self.max_features:]
         return X[:, self.selected_features]
 
@@ -61,8 +63,24 @@ class TabPFNModel(BaseModel):
             n_estimators = int(n_ens_config)
         else:
             n_estimators = 8  # Default (matches TabPFN default)
+        
+        device = "cpu"
+        if self.use_gpu and torch.cuda.is_available():
+            try:
 
-        self.model = TabPFNClassifier(device="cpu", n_estimators=n_estimators)
+                print(torch.zeros(1).cuda(), file=open(os.devnull, 'w'))
+                device = "cuda"
+            except Exception as e:
+
+                logger.warning(f"GPU test failed ({e}). Falling back to CPU for TabPFN.")
+                device = "cpu"
+        
+        logger.info(f"Initializing TabPFN on device: {device}")
+        
+        self.model = TabPFNClassifier(
+            device=device, 
+            n_estimators=n_estimators
+        )
         self.model.fit(X_train, y_train)
 
     def predict(self, X):

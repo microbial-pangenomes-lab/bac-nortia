@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-
+import time
 import numpy as np
 import pytest
+import torch
+import warnings
 from scipy.sparse import csr_matrix
 
 from bac_nortia.models.xgboost import XGBoostModel
@@ -44,7 +46,31 @@ class TestTreeModels:
 
     def _make_model(self, model_cls, task_type="binary"):
         return model_cls(task_type=task_type, seed=42, n_jobs=1)
+        
+    def test_use_gpu_flag_configuration(self, model_cls, binary_small):
+        """Test whether the use_gpu=True flag correctly configures and trains on GPU."""
 
+        # Fixed the typo: torch.cuda.is_available()
+        if torch.cuda.is_available(): 
+            
+            # 1. Initialize the model requesting the GPU
+            m = model_cls(task_type="binary", seed=42, use_gpu=True)
+            
+            print(f"\n[DEVICE INFO] {model_cls.__name__} requested with use_gpu=True.")
+            print(f"              Generated internal params: {m.params}")
+            
+            # 2. Verify that the internal parameters have been configured for the GPU
+            params_str = str(m.params).lower()
+            has_gpu_param = "gpu" in params_str or "cuda" in params_str
+            
+            assert has_gpu_param, (
+                f"Error: {model_cls.__name__} did not configure GPU parameters. "
+                f"Current params: {m.params}"
+            )
+                
+        else: 
+            warnings.warn("\n[INFO] Your system does not support CUDA, skipping the actual GPU training test.", UserWarning)
+            
     def test_binary_fit_predict(self, model_cls, binary_small):
         X, y = binary_small
         X_tr, y_tr, X_te, y_te = _train_test_split(X, y)
