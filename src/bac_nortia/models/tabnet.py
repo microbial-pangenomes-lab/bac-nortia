@@ -15,7 +15,7 @@ from bac_nortia.models.base import BaseModel
 
 class TabNetModel(BaseModel):
     # TabNet doesn't support n_jobs parameter
-    def __init__(self, task_type: str = "binary", seed: int = 42, hyperparams_config: dict | None = None, **kwargs):
+    def __init__(self, task_type: str = "binary", seed: int | None = None, hyperparams_config: dict | None = None, **kwargs):
         super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
         
         self.use_gpu = kwargs.pop("use_gpu", False)
@@ -29,9 +29,10 @@ class TabNetModel(BaseModel):
             "n_steps": 3,
             "gamma": 1.3,
             "lambda_sparse": 1e-3,
-            "seed": seed,
             "verbose": 0,
         }
+        if seed is not None:
+            self.params["seed"] = seed
         self.params.update(kwargs)
         self.model = None
 

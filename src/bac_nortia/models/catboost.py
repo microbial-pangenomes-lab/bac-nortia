@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 class CatBoostModel(BaseModel):
-    def __init__(self, task_type: str = "binary", seed: int = 42, n_jobs: int = 1, hyperparams_config: dict | None = None, **kwargs):
+    def __init__(self, task_type: str = "binary", seed: int | None = None, n_jobs: int = 1, hyperparams_config: dict | None = None, **kwargs):
         super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
         
         use_gpu = kwargs.pop("use_gpu", False)
@@ -31,12 +31,13 @@ class CatBoostModel(BaseModel):
             "learning_rate": 0.05,
             "depth": 4,
             "l2_leaf_reg": 3.0,
-            "random_seed": seed,
             "verbose": 0,
             "allow_writing_files": False,
             "thread_count": n_jobs,
             "task_type": device,
         }
+        if seed is not None:
+            self.params["random_seed"] = seed
             
         self.params.update(kwargs)
         self.model = None

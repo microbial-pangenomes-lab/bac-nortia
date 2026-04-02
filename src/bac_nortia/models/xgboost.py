@@ -14,7 +14,7 @@ from bac_nortia.models.base import BaseModel
 logger = logging.getLogger(__name__)
 
 class XGBoostModel(BaseModel):
-    def __init__(self, task_type: str = "binary", seed: int = 42, n_jobs: int = 1, hyperparams_config: dict | None = None, **kwargs):
+    def __init__(self, task_type: str = "binary", seed: int | None = None, n_jobs: int = 1, hyperparams_config: dict | None = None, **kwargs):
         super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
         
         use_gpu = kwargs.pop("use_gpu", False)
@@ -35,11 +35,12 @@ class XGBoostModel(BaseModel):
             "colsample_bytree": 0.8,
             "gamma": 0,
             "tree_method": "hist",
-            "random_state": seed,
             "device": device,
             "n_jobs": n_jobs,
             "verbosity": 0,
         }
+        if seed is not None:
+            self.params["random_state"] = seed
         
         self.params.update(kwargs)
         self.model = None

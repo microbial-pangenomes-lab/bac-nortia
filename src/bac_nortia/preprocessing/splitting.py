@@ -27,7 +27,7 @@ def split_data_grouped(
     groups: np.ndarray,
     test_size: float = 0.2,
     val_size: float = 0.1,
-    seed: int = 42,
+    seed: int | None = None,
 ) -> DataSplit:
     """
     Split data into train/validation/test sets ensuring that samples 
@@ -87,7 +87,7 @@ def split_data(
     test_size: float = 0.2,
     val_size: float = 0.1,
     stratify: bool = True,
-    seed: int = 42,
+    seed: int | None = None,
 ) -> DataSplit:
     """Split data into train/validation/test sets.
 

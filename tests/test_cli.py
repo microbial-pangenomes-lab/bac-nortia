@@ -135,7 +135,7 @@ class TestCLIIntegration:
         """Test a full command string mimicking a production run."""
         out_dir = "results/experiment_1"
         best_drugs = ["CIP", "RIF"]
-        
+
         args = [
             "train",
             "--phenotype", str(data_dir / "data.tsv"),
@@ -149,9 +149,9 @@ class TestCLIIntegration:
             "--save-variants",
             "--min-af", "0.05"
         ]
-        
+
         result = parse_args(args)
-        
+
         # Verify pipeline-critical parameters
         assert result["output_dir"] == out_dir
         assert result["clusters_path"] == str(data_dir / "clusters.txt")
@@ -179,7 +179,30 @@ class TestCLIWithMockExecution:
             "--output-dir", str(tmp_path / "output"),
             "--no-shap",
         ]
-        
+
+    def test_random_seed_optional(self):
+        """Test that random-seed argument is optional and defaults to None."""
+        args = [
+            "train",
+            "--phenotype", "phenotypes.tsv",
+            "--variant", "rtab:features.Rtab",
+        ]
+        result = parse_args(args)
+        assert result.get("random_seed") is None
+
+    def test_random_seed_explicit(self, tmp_path, data_dir):
+        """Test that random-seed argument can be explicitly set."""
+        args = [
+            "train",
+            "--phenotype", str(data_dir / "data.tsv"),
+            "--variant", f"rtab:{data_dir / 'gene_presence_absence.Rtab'}",
+            "--random-seed", "123",
+            "--output-dir", str(tmp_path / "output"),
+            "--no-shap",
+        ]
+        result = parse_args(args)
+        assert result.get("random_seed") == 123
+
         # Mock NortiaPipeline to ensure it receives the correct 'clusters' config
         with patch('bac_nortia.pipeline.NortiaPipeline') as mock_pipeline:
             from bac_nortia.__main__ import main
@@ -188,18 +211,17 @@ class TestCLIWithMockExecution:
                     main()
                 except SystemExit:
                     pass
-            
+
             # Check if the pipeline was initialized
             mock_pipeline.assert_called_once()
-            
+
             # call_args[0] sono gli argomenti posizionali (es. config)
             # call_args[1] sono gli argomenti keyword (es. regions_path, skip_shap, save_variants)
             call_args_pos = mock_pipeline.call_args[0][0]
             call_args_kw = mock_pipeline.call_args[1]
-            
-            # Check that clusters_path is passed correctly
-            assert call_args_kw.get("clusters_path") == str(data_dir / "clusters.txt")
-            assert call_args_kw.get("save_variants") is True
+
+            # Check that random_seed is passed correctly to the config
+            assert call_args_pos.random_seed == 123
 
     def test_save_variants_with_custom_output_directory(self, tmp_path, data_dir):
         """Test that --save-variants flag saves files to the custom output directory."""

@@ -23,7 +23,7 @@ class TabPFNModel(BaseModel):
     before fitting, since TabPFN has strict feature limits.
     """
 
-    def __init__(self, task_type: str = "binary", seed: int = 42, max_features: int = 100, hyperparams_config: dict | None = None, **kwargs):
+    def __init__(self, task_type: str = "binary", seed: int | None = None, max_features: int = 100, hyperparams_config: dict | None = None, **kwargs):
         if task_type != "binary":
             logger.warning("TabPFN only supports binary classification. Falling back to binary.")
             task_type = "binary"
@@ -46,7 +46,7 @@ class TabPFNModel(BaseModel):
         if X.shape[1] <= self.max_features:
             self.selected_features = np.arange(X.shape[1])
             return X
-        mi = mutual_info_classif(X, y, random_state=self.seed)
+        mi = mutual_info_classif(X, y, random_state=self.seed if self.seed is not None else None)
         self.selected_features = np.argsort(mi)[-self.max_features:]
         return X[:, self.selected_features]
 

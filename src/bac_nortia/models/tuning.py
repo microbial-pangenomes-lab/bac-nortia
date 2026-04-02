@@ -23,7 +23,7 @@ def tune_model(
     task_type: str = "binary",
     n_trials: int = 50,
     cv_folds: int = 5,
-    seed: int = 42,
+    seed: int | None = None,
     hyperparams_config: dict | None = None,
     **model_kwargs,
 ) -> tuple[BaseModel, optuna.Study]:

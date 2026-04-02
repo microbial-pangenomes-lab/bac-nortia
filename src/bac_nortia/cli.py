@@ -83,7 +83,7 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--model", default="xgboost", choices=["xgboost", "catboost", "lightgbm", "tabpfn", "tabnet"], action=_Explicit)
     train.add_argument("--n-optuna-trials", type=int, default=50, action=_Explicit)
     train.add_argument("--cv-folds", type=int, default=5, action=_Explicit)
-    train.add_argument("--random-seed", type=int, default=42, action=_Explicit)
+    train.add_argument("--random-seed", type=int, default=None, action=_Explicit, help="Random seed for reproducibility (default: None, no seed)")
 
     # Model hyperparameters (MODEL:KEY=VALUE format, supports multiple values)
     train.add_argument("--model-params", action="append", dest="model_params",
