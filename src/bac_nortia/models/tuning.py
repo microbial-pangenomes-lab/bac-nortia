@@ -82,11 +82,12 @@ def tune_model(
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
         
-        if model_cv:
+        try:
             del model_cv
             gc.collect()
             if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+                torch.cuda.empty_cache()
+        except: pass
 
         return float(np.mean(scores))
 
