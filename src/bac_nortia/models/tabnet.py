@@ -8,7 +8,6 @@ from pathlib import Path
 
 import numpy as np
 import torch
-import os
 from scipy.sparse import issparse
 
 from bac_nortia.models.base import BaseModel
@@ -16,29 +15,14 @@ from bac_nortia.models.base import BaseModel
 
 class TabNetModel(BaseModel):
     # TabNet doesn't support n_jobs parameter
-    _cached_device = None
-
     def __init__(self, task_type: str = "binary", seed: int = 42, hyperparams_config: dict | None = None, **kwargs):
         super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
-        use_gpu = kwargs.pop("use_gpu", False)
         
-        if TabNetModel._cached_device is None:
-            if use_gpu and torch.cuda.is_available():
-                try:
-                    with open(os.devnull, 'w') as fnull:
-                        print(torch.zeros(1).cuda(), file=fnull)
-                    TabNetModel._cached_device = "cuda"
-                except Exception as e:
-                    from logging import getLogger
-                    getLogger(__name__).warning(f"TabNet GPU test failed ({e}). Falling back to CPU.")
-                    TabNetModel._cached_device = "cpu"
-            else:
-                TabNetModel._cached_device = "cpu"
-
-        device = TabNetModel._cached_device
-                
+        self.use_gpu = kwargs.pop("use_gpu", False)
+        
         # TabNet doesn't support n_jobs, filter it out
         kwargs = {k: v for k, v in kwargs.items() if k != 'n_jobs'}
+        
         self.params = {
             "n_d": 8,
             "n_a": 8,
@@ -47,7 +31,6 @@ class TabNetModel(BaseModel):
             "lambda_sparse": 1e-3,
             "seed": seed,
             "verbose": 0,
-            "device_name": device,
         }
         self.params.update(kwargs)
         self.model = None
@@ -64,6 +47,12 @@ class TabNetModel(BaseModel):
         y_train = np.asarray(y_train)
 
         params = dict(self.params)
+        
+        if self.use_gpu and torch.cuda.is_available():
+            params["device_name"] = "cuda"
+        else:
+            params["device_name"] = "cpu"
+
         if self.task_type == "binary":
             self.model = TabNetClassifier(**params)
         else:
@@ -73,8 +62,8 @@ class TabNetModel(BaseModel):
         fit_kwargs = {
             "max_epochs": 100,
             "patience": 15,
-            "batch_size": min(256, len(y_train)),
-            "virtual_batch_size": min(128, len(y_train)),
+            "batch_size": min(128, len(y_train)),
+            "virtual_batch_size": min(64, len(y_train)),
         }
 
         if X_val is not None and y_val is not None:
