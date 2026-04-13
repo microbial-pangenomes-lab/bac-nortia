@@ -301,6 +301,18 @@ run_test "Train with explicit random-seed" \
     --output-dir $TRAIN_OUTPUT_DIR/train_with_seed \
     --no-shap"
 
+# Test 20: Test emb functionality for embeddings
+run_test "Train with emb flag for embeddings" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+    --phenotype-column phenotype \
+    --emb \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --output-dir $TRAIN_OUTPUT_DIR/train_with_emb \
+    --no-shap"
+
 # Verify that the filtered matrix file is created in the correct location
 if [ -f "$TRAIN_OUTPUT_DIR/train_with_save_variants/filtered_matrix.tsv.gz" ]; then
     echo -e "${GREEN}✓ Saved variants matrix found in correct location${NC}"
@@ -309,7 +321,7 @@ else
     FAILED_TESTS=$((FAILED_TESTS + 1))
 fi
 
-# Test 18: Test that saved variants file can be loaded in subsequent run
+# Test 21: Test that saved variants file can be loaded in subsequent run
 if [ -f "$TRAIN_OUTPUT_DIR/train_with_save_variants/filtered_matrix.tsv.gz" ]; then
     run_test "Train with existing saved variants file (second run)" \
     "train \

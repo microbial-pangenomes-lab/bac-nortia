@@ -42,13 +42,20 @@ def main():
         
         use_gpu_cli = cli.pop("use_gpu", False)
         save_variants_cli = cli.pop("save_variants", False)
+        emb_cli = cli.pop("emb", False)
 
         config = load_config(yaml_path=config_path, cli_overrides=cli)
         
         if use_gpu_cli is not None:
             config.use_gpu = use_gpu_cli
-
-        pipeline = NortiaPipeline(config, regions_path=regions_path, clusters_path=clusters_path, skip_shap=skip_shap, save_variants=save_variants_cli)
+        pipeline = NortiaPipeline(
+            config, 
+            regions_path=regions_path, 
+            clusters_path=clusters_path, 
+            skip_shap=skip_shap, 
+            save_variants=save_variants_cli,
+            emb=emb_cli
+        )
         pipeline.run()
 
 

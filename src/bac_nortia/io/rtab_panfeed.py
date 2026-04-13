@@ -10,13 +10,18 @@ from bac_nortia.io.utils import detect_delimiter, open_file
 
 logger = logging.getLogger(__name__)
 
-def load_rtab_panfeed(path: str, min_af: float, max_af: float) -> tuple[csr_matrix, list[str], list[str]]:
+def load_rtab_panfeed(
+    path: str, 
+    min_af: float = 0.01, 
+    max_af: float = 0.99, 
+    emb: bool = False
+) -> tuple[csr_matrix, list[str], list[str]]:
     """
-    Load an Rtab or panfeed-format file into a sparse matrix with optimized memory usage.
+    Load an Rtab, panfeed, or Embeddings file into a sparse matrix with optimized memory usage.
 
-    These files are typically feature-by-sample (e.g., gene presence/absence or k-mer counts). 
-    This function filters features by Allele Frequency (AF) and returns a 
-    sample-by-feature CSR matrix.
+    If emb=False: Filters features by Allele Frequency (AF) and assumes integer counts (int8).
+    If emb=True: Skips AF filtering and assumes continuous decimal values (float32).
+    Returns a sample-by-feature CSR matrix.
     """
     
     with open_file(path) as f:
@@ -29,41 +34,55 @@ def load_rtab_panfeed(path: str, min_af: float, max_af: float) -> tuple[csr_matr
 
         # Initialize memory-efficient buffers
         feature_names = []
-        data_buffer = array.array("b") 
+        # Usa float ('f') se è un embedding, altrimenti byte/int8 ('b')
+        data_typecode = "f" if emb else "b"
+        data_buffer = array.array(data_typecode) 
         indices_buffer = array.array("I")
         indptr = array.array("Q", [0])
         filt_count = 0
 
         # Process file line by line
-        for line in tqdm(f, desc=f"Filtering & Loading {path}"):
+        for line in tqdm(f, desc=f"Loading {path} (Emb={emb})"):
             parts = line.rstrip("\n").split(delimiter)
             if not parts or len(parts) < 2:
                 continue
                 
-            # Efficiently calculate sum for AF filtering
-            row_sum = sum(int(parts[j]) for j in range(1, len(parts)))
-            af = row_sum / n_samples
+            keep_row = False
+            
+            if emb:
+                keep_row = True
+            else:
+                # Per RTAB standard, calcoliamo l'AF
+                row_sum = sum(int(parts[j]) for j in range(1, len(parts)))
+                af = row_sum / n_samples
+                # Filter by AF and remove invariant features
+                if min_af <= af <= max_af and 0 < row_sum < n_samples:
+                    keep_row = True
+                else:
+                    filt_count += 1
 
-            # Filter by AF and remove invariant features
-            if min_af <= af <= max_af and 0 < row_sum < n_samples:
+            if keep_row:
                 feature_names.append(parts[0])
                 
                 # Store non-zero entries only
                 for j in range(1, len(parts)):
-                    val = int(parts[j])
+                    # Se emb=True leggiamo float, altrimenti int
+                    val = float(parts[j]) if emb else int(parts[j])
                     if val != 0:
                         indices_buffer.append(j - 1) 
                         data_buffer.append(val)
                 
                 # Update pointer to the end of the current row entries
                 indptr.append(len(indices_buffer))
-            else:
-                filt_count += 1
 
-    logger.info(f"Total filtered features: {filt_count}")
+    if not emb:
+        logger.info(f"Total filtered features: {filt_count}")
+    else:
+        logger.info(f"Loaded {len(feature_names)} embedding features. AF filtering skipped.")
         
     # Cast buffers to numpy arrays for CSR construction
-    final_data = np.frombuffer(data_buffer, dtype=np.int8)
+    np_dtype = np.float32 if emb else np.int8
+    final_data = np.frombuffer(data_buffer, dtype=np_dtype)
     final_indices = np.frombuffer(indices_buffer, dtype=np.uint32)
     final_indptr = np.frombuffer(indptr, dtype=np.uint64)
         

@@ -73,6 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--save-variants", action="store_true", help="Save filtered variants file and load it on subsequent runs skipping the filtering")
     train.add_argument("--clusters", default=None, 
                        help="Path to clusters file for grouped splitting. Format: TSV with Sample and Cluster columns. Ensures samples from same cluster don't overlap across splits")
+    train.add_argument("--emb", action="store_true", help="Use embeddings rtab input")
 
     # Preprocessing overrides
     train.add_argument("--min-af", type=float, default=0.01, action=_Explicit)
@@ -167,6 +168,7 @@ def parse_args(argv: list[str] | None = None) -> dict:
         overrides["skip_shap"] = args.no_shap
         overrides["config_path"] = args.config
         overrides["save_variants"] = args.save_variants
+        overrides["emb"] = args.emb
 
         # Parse model hyperparameters if provided
         if args.model_params:
