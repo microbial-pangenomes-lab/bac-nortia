@@ -1,25 +1,18 @@
 #!/bin/bash
 
-# Integration tests for bac-nortia CLI
-# Tests various command combinations to ensure the CLI works correctly for end users
+set +e
 
-set +e  # Don't exit on first error - we want to test all scenarios
-
-# Colors for output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
-NC='\033[0m'  # No Color
+NC='\033[0m'
 
-# Test data directory
 TEST_DATA_DIR="tests/data"
 
-# Counters
 TOTAL_TESTS=0
 PASSED_TESTS=0
 FAILED_TESTS=0
 
-# Function to run a test and report results
 run_test() {
     local test_name="$1"
     local command="$2"
@@ -28,7 +21,6 @@ run_test() {
     echo -e "\n${YELLOW}=== Running test: $test_name ===${NC}"
     echo -e "${YELLOW}Command: $command${NC}"
     
-    # Run the command with uv
     if uv run python -m bac_nortia ${command}; then
         echo -e "${GREEN}✓ Test passed: $test_name${NC}"
         PASSED_TESTS=$((PASSED_TESTS + 1))
@@ -41,7 +33,6 @@ run_test() {
     fi
 }
 
-# Function to test error handling
 test_error_handling() {
     local test_name="$1"
     local command="$2"
@@ -50,7 +41,6 @@ test_error_handling() {
     echo -e "\n${YELLOW}=== Testing error handling: $test_name ===${NC}"
     echo -e "${YELLOW}Command: $command${NC}"
     
-    # Run the command with uv and expect it to fail
     if uv run python -m bac_nortia ${command} 2>/dev/null; then
         echo -e "${RED}✗ Error handling test failed: $test_name (command should have failed but succeeded)${NC}"
         FAILED_TESTS=$((FAILED_TESTS + 1))
@@ -62,7 +52,6 @@ test_error_handling() {
     fi
 }
 
-# Create temporary directories for test outputs
 TEMP_DIR=$(mktemp -d)
 TRAIN_OUTPUT_DIR="$TEMP_DIR/train_output"
 PREDICT_OUTPUT_DIR="$TEMP_DIR/predict_output"
@@ -73,7 +62,6 @@ echo -e "${YELLOW}=== Integration Tests for bac-nortia CLI ===${NC}"
 echo -e "Using test data from: $TEST_DATA_DIR"
 echo -e "Temporary output directory: $TEMP_DIR"
 
-# Test 1: Basic train command with rtab data
 run_test "Train with rtab data (xgboost)" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -84,7 +72,6 @@ run_test "Train with rtab data (xgboost)" \
     --output-dir $TRAIN_OUTPUT_DIR/train_rtab_xgboost \
     --no-shap"
 
-# Test 2: Train with different model (catboost)
 run_test "Train with rtab data (catboost)" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -96,7 +83,6 @@ run_test "Train with rtab data (catboost)" \
     --output-dir $TRAIN_OUTPUT_DIR/train_rtab_catboost \
     --no-shap"
 
-# Test 3: Train with different model (lightgbm)
 run_test "Train with rtab data (lightgbm)" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -108,7 +94,6 @@ run_test "Train with rtab data (lightgbm)" \
     --output-dir $TRAIN_OUTPUT_DIR/train_rtab_lightgbm \
     --no-shap"
 
-# Test 4: Train with preprocessing overrides
 run_test "Train with custom preprocessing parameters" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -122,7 +107,6 @@ run_test "Train with custom preprocessing parameters" \
     --output-dir $TRAIN_OUTPUT_DIR/train_custom_preprocessing \
     --no-shap"
 
-# Test 5: Train with multiple variant types (if available)
 if [ -f "$TEST_DATA_DIR/hashes_to_patterns.tsv" ]; then
     run_test "Train with multiple variant types (rtab + panfeed)" \
     "train \
@@ -136,7 +120,6 @@ if [ -f "$TEST_DATA_DIR/hashes_to_patterns.tsv" ]; then
         --no-shap"
 fi
 
-# Test 6: Predict using a trained model (if training succeeded)
 if [ -d "$TRAIN_OUTPUT_DIR/train_rtab_xgboost" ]; then
     run_test "Predict using trained model" \
     "predict \
@@ -145,7 +128,6 @@ if [ -d "$TRAIN_OUTPUT_DIR/train_rtab_xgboost" ]; then
         --output $PREDICT_OUTPUT_DIR/predictions.tsv"
 fi
 
-# Test 7: Predict with allow-missing-variants flag
 if [ -d "$TRAIN_OUTPUT_DIR/train_rtab_xgboost" ]; then
     run_test "Predict with allow-missing-variants" \
     "predict \
@@ -155,7 +137,6 @@ if [ -d "$TRAIN_OUTPUT_DIR/train_rtab_xgboost" ]; then
         --allow-missing-variants"
 fi
 
-# Test 8: Error handling - missing phenotype file
 test_error_handling "Missing phenotype file" \
 "train \
     --phenotype /nonexistent/phenotypes.tsv \
@@ -166,7 +147,6 @@ test_error_handling "Missing phenotype file" \
     --output-dir $TRAIN_OUTPUT_DIR/train_error_missing_phenotype \
     --no-shap"
 
-# Test 9: Error handling - missing variant file
 test_error_handling "Missing variant file" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -177,7 +157,6 @@ test_error_handling "Missing variant file" \
     --output-dir $TRAIN_OUTPUT_DIR/train_error_missing_variant \
     --no-shap"
 
-# Test 10: Error handling - invalid variant type
 test_error_handling "Invalid variant type" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -188,7 +167,6 @@ test_error_handling "Invalid variant type" \
     --output-dir $TRAIN_OUTPUT_DIR/train_error_invalid_type \
     --no-shap"
 
-# Test 11: Error handling - missing required arguments
 test_error_handling "Missing required phenotype argument" \
 "train \
     --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
@@ -197,7 +175,6 @@ test_error_handling "Missing required phenotype argument" \
     --output-dir $TRAIN_OUTPUT_DIR/train_error_missing_required \
     --no-shap"
 
-# Test 12: Test TabPFN model (only if tabpfn is installed)
 if python -c "import tabpfn" 2>/dev/null; then
     run_test "Train with TabPFN model" \
     "train \
@@ -213,7 +190,6 @@ else
     echo -e "${YELLOW}Skipping TabPFN test (tabpfn not installed)${NC}"
 fi
 
-# Test 13: Test TabNet model
 run_test "Train with TabNet model" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -225,7 +201,6 @@ run_test "Train with TabNet model" \
     --output-dir $TRAIN_OUTPUT_DIR/train_rtab_tabnet \
     --no-shap"
 
-# Test 14: Test with custom model parameters
 run_test "Train with custom model parameters" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -239,7 +214,6 @@ run_test "Train with custom model parameters" \
     --output-dir $TRAIN_OUTPUT_DIR/train_custom_params \
     --no-shap"
 
-# Test 15: Test with different resource settings
 run_test "Train with custom resource settings" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -252,7 +226,6 @@ run_test "Train with custom resource settings" \
     --output-dir $TRAIN_OUTPUT_DIR/train_custom_resources \
     --no-shap"
 
-# Test 16: Test clusters functionality for grouped splitting
 if [ -f "$TEST_DATA_DIR/clusters.txt" ]; then
     run_test "Train with clusters for grouped splitting" \
     "train \
@@ -266,7 +239,6 @@ if [ -f "$TEST_DATA_DIR/clusters.txt" ]; then
         --no-shap"
 fi
 
-# Test 17: Test save-variants flag with custom output directory
 run_test "Train with save-variants flag and custom output directory" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -278,7 +250,6 @@ run_test "Train with save-variants flag and custom output directory" \
     --cv-folds 2 \
     --no-shap"
 
-# Test 18: Test that random-seed is optional (no seed by default)
 run_test "Train without random-seed (should work without seed)" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -289,7 +260,6 @@ run_test "Train without random-seed (should work without seed)" \
     --output-dir $TRAIN_OUTPUT_DIR/train_no_seed \
     --no-shap"
 
-# Test 19: Test that random-seed can be explicitly set
 run_test "Train with explicit random-seed" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -301,7 +271,28 @@ run_test "Train with explicit random-seed" \
     --output-dir $TRAIN_OUTPUT_DIR/train_with_seed \
     --no-shap"
 
-# Verify that the filtered matrix file is created in the correct location
+run_test "Train with float-rtab flag for embeddings" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant rtab:$TEST_DATA_DIR/embeddings.Rtab \
+    --phenotype-column phenotype \
+    --float-rtab \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --output-dir $TRAIN_OUTPUT_DIR/train_with_float_rtab \
+    --no-shap"
+
+test_error_handling "Invalid combination: float-rtab with VCF" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant vcf:$TEST_DATA_DIR/common.vcf.gz \
+    --phenotype-column phenotype \
+    --float-rtab \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --output-dir $TRAIN_OUTPUT_DIR/train_error_float_rtab_vcf \
+    --no-shap"
+
 if [ -f "$TRAIN_OUTPUT_DIR/train_with_save_variants/filtered_matrix.tsv.gz" ]; then
     echo -e "${GREEN}✓ Saved variants matrix found in correct location${NC}"
 else
@@ -309,7 +300,6 @@ else
     FAILED_TESTS=$((FAILED_TESTS + 1))
 fi
 
-# Test 18: Test that saved variants file can be loaded in subsequent run
 if [ -f "$TRAIN_OUTPUT_DIR/train_with_save_variants/filtered_matrix.tsv.gz" ]; then
     run_test "Train with existing saved variants file (second run)" \
     "train \
@@ -323,19 +313,16 @@ if [ -f "$TRAIN_OUTPUT_DIR/train_with_save_variants/filtered_matrix.tsv.gz" ]; t
         --no-shap"
 fi
 
-# Summary
 echo -e "\n${YELLOW}=== Integration Test Summary ===${NC}"
 echo -e "Total tests: $TOTAL_TESTS"
 echo -e "Passed: ${GREEN}$PASSED_TESTS${NC}"
 echo -e "Failed: ${RED}$FAILED_TESTS${NC}"
 
-# Cleanup
 if [ -d "$TEMP_DIR" ]; then
     echo -e "${YELLOW}Cleaning up temporary directory: $TEMP_DIR${NC}"
     rm -rf "$TEMP_DIR"
 fi
 
-# Exit with appropriate code
 if [ $FAILED_TESTS -gt 0 ]; then
     echo -e "${RED}Some tests failed!${NC}"
     exit 1

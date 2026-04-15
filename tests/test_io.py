@@ -60,6 +60,18 @@ class TestLoadRtabPanfeed:
         mat, features, samples = load_rtab_panfeed(str(p), min_af=0.0, max_af=1.0)
         assert mat.shape[0] == len(samples)
         assert mat.shape[1] == len(features)
+    
+    def test_rtab_float_embeddings(self, rtab_float):
+        mat, features, samples = load_rtab_panfeed(str(rtab_float), float_rtab=True)
+        
+        assert isinstance(mat, csr_matrix)
+        # Check dimensions (3 features, 4 samples in rtab_float fixture)
+        assert mat.shape == (4, 3)
+        assert len(features) == 3
+        assert len(samples) == 4
+        
+        # Verify that the values are loaded as floats and not cast to int
+        assert mat.toarray()[0, 0] == pytest.approx(0.1)
 
 # ===========================================================================
 # io/vcf

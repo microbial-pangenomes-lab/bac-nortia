@@ -34,9 +34,9 @@ from bac_nortia.interpretation.cluster_recovery import (
 logger = logging.getLogger(__name__)
 
 LOADERS = {
-    "rtab": lambda path, min_af, max_af, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af),
+    "rtab": lambda path, min_af, max_af, float_rtab=False, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af, float_rtab=float_rtab),
     "vcf": lambda path, min_af, max_af, **kw: load_vcf(path, min_af=min_af, max_af=max_af),
-    "panfeed": lambda path, min_af, max_af, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af),
+    "panfeed": lambda path, min_af, max_af, float_rtab=False, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af, float_rtab=float_rtab),
     "burden": lambda path, min_af, max_af, regions_path=None, **kw: load_burden(
         path, 
         regions_path=regions_path, 
@@ -56,13 +56,15 @@ class NortiaPipeline:
         clusters_path: str | None = None,
         skip_shap: bool = False,
         save_variants: bool = False,
+        float_rtab: bool = False,
     ):
         self.config = config
         self.regions_path = regions_path
         self.clusters_path = clusters_path
         self.skip_shap = skip_shap
         self.save_variants = save_variants
-
+        self.float_rtab = float_rtab
+        
     def run(self) -> None:
         config = self.config
         out_dir = Path(config.output_dir)
@@ -77,6 +79,9 @@ class NortiaPipeline:
                 logging.FileHandler(out_dir / "pipeline.log"),
             ],
         )
+
+        if self.float_rtab:
+            logger.info("rtab variant file is not assumed to be binary (e.g. embeddings).")
 
         # --- Step 1: Load phenotype ---
         logger.info("Loading phenotype from %s", config.phenotype_path)
@@ -103,6 +108,12 @@ class NortiaPipeline:
             if cluster_path.exists():
                 corr_filter.load(cluster_path)
         else:
+        
+            if self.float_rtab:
+                for vtype, _ in config.variant_inputs:
+                    if vtype != "rtab":
+                        raise ValueError(f"--float-rtab is only supported for 'rtab' format. Received: {vtype}")
+                    
             matrices = []
             all_feature_names = []
             sample_lists = [list(phenotype.index)]
@@ -119,7 +130,8 @@ class NortiaPipeline:
 
                     kwargs = {
                      "min_af": config.min_af,
-                     "max_af": config.max_af
+                     "max_af": config.max_af,
+                     "float_rtab": self.float_rtab
                     }
 
                 if vtype == "burden":
