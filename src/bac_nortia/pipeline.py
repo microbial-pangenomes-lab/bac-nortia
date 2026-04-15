@@ -81,7 +81,7 @@ class NortiaPipeline:
         )
 
         if self.float_rtab:
-            logger.info("rtab variant file is not assumed to not be binary (e.g. embeddings).")
+            logger.info("rtab variant file is not assumed to be binary (e.g. embeddings).")
 
         # --- Step 1: Load phenotype ---
         logger.info("Loading phenotype from %s", config.phenotype_path)
