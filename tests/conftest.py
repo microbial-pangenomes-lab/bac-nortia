@@ -58,6 +58,17 @@ def phenotype_tsv(tmp_path: Path) -> Path:
     )
     return p
 
+@pytest.fixture
+def rtab_float(tmp_path: Path) -> Path:
+    """Small Rtab file with continuous float values."""
+    p = tmp_path / "embeddings.Rtab"
+    p.write_text(
+        "Feature\tsampleA\tsampleB\tsampleC\tsampleD\n"
+        "emb1\t0.1\t-0.5\t1.2\t0.0\n"
+        "emb2\t-1.0\t0.5\t0.0\t2.1\n"
+        "emb3\t0.0\t0.0\t3.14\t-0.9\n"
+    )
+    return p
 
 @pytest.fixture
 def panfeed_tsv(tmp_path: Path) -> Path:

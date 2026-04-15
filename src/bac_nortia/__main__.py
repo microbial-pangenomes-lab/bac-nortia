@@ -42,7 +42,7 @@ def main():
         
         use_gpu_cli = cli.pop("use_gpu", False)
         save_variants_cli = cli.pop("save_variants", False)
-        emb_cli = cli.pop("emb", False)
+        float_rtab_cli = cli.pop("float_rtab", False)
 
         config = load_config(yaml_path=config_path, cli_overrides=cli)
         
@@ -54,7 +54,7 @@ def main():
             clusters_path=clusters_path, 
             skip_shap=skip_shap, 
             save_variants=save_variants_cli,
-            emb=emb_cli
+            float_rtab=float_rtab_cli
         )
         pipeline.run()
 
