@@ -62,6 +62,17 @@ echo -e "${YELLOW}=== Integration Tests for bac-nortia CLI ===${NC}"
 echo -e "Using test data from: $TEST_DATA_DIR"
 echo -e "Temporary output directory: $TEMP_DIR"
 
+run_test "Train with skip-test-split flag" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+    --phenotype-column phenotype \
+    --skip-test-split \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --output-dir $TRAIN_OUTPUT_DIR/train_skip_test_split \
+    --no-shap"
+
 run_test "Train with rtab data (xgboost)" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \

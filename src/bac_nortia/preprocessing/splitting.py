@@ -18,9 +18,6 @@ class DataSplit(NamedTuple):
     val_idx: np.ndarray
     test_idx: np.ndarray
 
-from sklearn.model_selection import GroupShuffleSplit
-import numpy as np
-
 def split_data_grouped(
     X: np.ndarray,
     y: np.ndarray,
@@ -47,8 +44,13 @@ def split_data_grouped(
     groups_split = groups[splittable_idx]
 
     # 3. First split on splittable data: (Train + Val) vs Test
-    gss_test = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=seed)
-    train_val_sub_idx, test_sub_idx = next(gss_test.split(X_split, y_split, groups=groups_split))
+    # Added bypass for test_size == 0.0 to prevent scikit-learn InvalidParameterError
+    if test_size == 0.0:
+        train_val_sub_idx = np.arange(len(splittable_idx))
+        test_sub_idx = np.array([], dtype=int)
+    else:
+        gss_test = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=seed)
+        train_val_sub_idx, test_sub_idx = next(gss_test.split(X_split, y_split, groups=groups_split))
 
     # 4. Second split: Train vs Val
     val_frac_of_trainval = val_size / (1 - test_size)
@@ -107,9 +109,14 @@ def split_data(
     strat = y if stratify else None
 
     # First split: train+val vs test
-    train_val_idx, test_idx = train_test_split(
-        indices, test_size=test_size, random_state=seed, stratify=strat,
-    )
+    # Added bypass for test_size == 0.0 to prevent scikit-learn InvalidParameterError
+    if test_size == 0.0:
+        train_val_idx = indices
+        test_idx = np.array([], dtype=int)
+    else:
+        train_val_idx, test_idx = train_test_split(
+            indices, test_size=test_size, random_state=seed, stratify=strat,
+        )
 
     # Second split: train vs val (val_size is fraction of original, adjust)
     val_frac_of_trainval = val_size / (1 - test_size)

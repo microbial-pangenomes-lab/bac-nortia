@@ -106,6 +106,9 @@ def build_parser() -> argparse.ArgumentParser:
     # Output
     train.add_argument("--output-dir", default="results", action=_Explicit)
     train.add_argument("--no-shap", action="store_true", default=False, help="Skip SHAP analysis")
+    
+    train.add_argument("--skip-test-split", action="store_true", default=False, 
+                       help="Skip internal test split and use all provided data for training and validation")
 
     # Predict command
     predict = sub.add_parser("predict", help="Make predictions using a trained model")
@@ -169,6 +172,9 @@ def parse_args(argv: list[str] | None = None) -> dict:
         overrides["config_path"] = args.config
         overrides["save_variants"] = args.save_variants
         overrides["float_rtab"] = args.float_rtab
+        
+        # Added: pass the skip flag down to the pipeline configuration
+        overrides["skip_test_split"] = args.skip_test_split
 
         # Parse model hyperparameters if provided
         if args.model_params:

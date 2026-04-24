@@ -57,6 +57,7 @@ class NortiaPipeline:
         skip_shap: bool = False,
         save_variants: bool = False,
         float_rtab: bool = False,
+        skip_test_split: bool = False,
     ):
         self.config = config
         self.regions_path = regions_path
@@ -64,6 +65,7 @@ class NortiaPipeline:
         self.skip_shap = skip_shap
         self.save_variants = save_variants
         self.float_rtab = float_rtab
+        self.skip_test_split = skip_test_split
         
     def run(self) -> None:
         config = self.config
@@ -197,6 +199,11 @@ class NortiaPipeline:
 
         # --- Step 6: Train/val/test split ---
         stratify = task_type == "binary"
+        
+        actual_test_size = 0.0 if self.skip_test_split else config.test_size
+        if self.skip_test_split:
+            logger.info("Skipping internal test split")
+            
         if self.clusters_path is not None:
             logger.info("Loading clusters from %s", self.clusters_path)
             clusters_df = pd.read_csv(self.clusters_path, sep="\t", header=None, names=["Sample", "Cluster"])
@@ -208,14 +215,14 @@ class NortiaPipeline:
             split = split_data_grouped(
                 X_dense, y,
                 groups=groups,
-                test_size=config.test_size,
+                test_size=actual_test_size,
                 val_size=config.val_size,
                 seed=config.random_seed,
             )
         else:
             split = split_data(
                 X_dense, y,
-                test_size=config.test_size,
+                test_size=actual_test_size,
                 val_size=config.val_size,
                 stratify=stratify,
                 seed=config.random_seed,
@@ -254,11 +261,17 @@ class NortiaPipeline:
         all_metrics = {}
         sample_names = list(phenotype.index)
 
-        for split_name, X_split, y_split, idx in [
+        # Dynamically define splits to evaluate to avoid errors when test set is empty
+        splits_to_evaluate = [
             ("train", split.X_train, split.y_train, split.train_idx),
-            ("val", split.X_val, split.y_val, split.val_idx),
-            ("test", split.X_test, split.y_test, split.test_idx),
-        ]:
+            ("val", split.X_val, split.y_val, split.val_idx)
+        ]
+        
+        # Only process the test split if it was not skipped and has samples
+        if not self.skip_test_split and len(split.y_test) > 0:
+            splits_to_evaluate.append(("test", split.X_test, split.y_test, split.test_idx))
+
+        for split_name, X_split, y_split, idx in splits_to_evaluate:
             y_pred = best_model.predict(X_split)
             y_proba = best_model.predict_proba(X_split)
 
@@ -282,8 +295,11 @@ class NortiaPipeline:
         if not self.skip_shap:
             logger.info("Computing SHAP values")
             try:
+                # Added: Use validation set for SHAP if test split is skipped or empty
+                shap_data = split.X_test if not self.skip_test_split and len(split.y_test) > 0 else split.X_val
+                
                 shap_values, shap_names = compute_shap_values(
-                    best_model, split.X_test, feature_names,
+                    best_model, shap_data, feature_names,
                     max_samples=config.shap_max_samples,
                 )
 
@@ -291,7 +307,7 @@ class NortiaPipeline:
                 importance.to_csv(out_dir / "shap_importance.tsv", sep="\t", index=False)
 
                 plot_shap_summary(
-                    shap_values, split.X_test, shap_names,
+                    shap_values, shap_data, shap_names,
                     out_dir / "shap_summary.png",
                     top_n=config.shap_top_n,
                 )
@@ -303,7 +319,7 @@ class NortiaPipeline:
                     strategy=config.shap_cluster_handling,
                 )
 
-                # Apply threshold filtering if configured
+                # Apply importance threshold if configured
                 importance_export = importance_with_clusters
                 if config.shap_importance_threshold is not None:
                     logger.info("Filtering features by SHAP threshold: %.6f", config.shap_importance_threshold)
