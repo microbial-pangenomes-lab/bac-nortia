@@ -2,19 +2,21 @@
 
 Machine learning framework for bacterial phenotype prediction from microbial genetic variants.
 
-Currently available models:
-- XGBoost
-- CatBoost
-- LightGBM
-- TabNet
-- TabPFN
+## Available Models
+
+| Model | Notes |
+|-------|-------|
+| XGBoost | Default; fast and robust |
+| CatBoost | Good out-of-the-box performance |
+| LightGBM | Fast gradient boosting |
+| TabNet | Deep learning tabular model; **slow on large datasets, needs more testing at scale** |
+| TabPFN | Transformer-based tabular model; **slow on large datasets, needs more testing at scale** |
 
 ## Installation
 
 Create a virtual environment and install using uv:
 
 ```bash
-# Create virtual environment
 uv venv
 source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 
@@ -25,115 +27,314 @@ uv pip install .
 uv pip install .[tabpfn]
 ```
 
-TabPFN downloads model weights (~400 MB) from HuggingFace Hub on first use. The weights
-are hosted in a gated repository, so two one-time steps are required before use:
+### TabPFN setup
+
+TabPFN downloads model weights (~400 MB) from HuggingFace Hub on first use. The weights are in a gated repository, so two one-time steps are required:
 
 1. Accept the terms of use at https://huggingface.co/Prior-Labs/tabpfn_2_5
-2. Authenticate with HuggingFace on the machine that will run the code:
+2. Authenticate with HuggingFace:
    ```bash
    hf auth login
    ```
-   Alternatively, set the `HF_TOKEN` environment variable to a HuggingFace read token.
+   Alternatively, set `HF_TOKEN` to a HuggingFace read token.
 
 ## Input Types
 
-The package accepts several variant input types:
+| Type | Description |
+|------|-------------|
+| `rtab` | Rtab format (gene presence/absence) |
+| `vcf` | VCF format (variant calls) |
+| `panfeed` | PanFeed format (pan-genome data; same structure as Rtab) |
+| `burden` | Burden analysis format (gene sets; special case of VCF analysis) |
 
-- `rtab`: Rtab format (gene presence/absence data)
-- `vcf`: VCF format (variant calls)
-- `panfeed`: PanFeed format (pan-genome data, which is essentially the same as Rtab format)
-- `burden`: Burden analysis format (gene sets, which is a special case of VCF analysis)
+Variant inputs are specified as `TYPE:PATH`, e.g. `rtab:gene_presence_absence.Rtab`. The `--variant` flag is repeatable to combine multiple input files.
 
-Examples can be found in the `tests` directory.
+Examples can be found in the `tests/` directory.
 
 ## Configuration
 
-Configuration can be provided either through:
-1. Command-line arguments
-2. YAML configuration files
+Configuration can be provided through:
+1. Command-line flags (documented below)
+2. A YAML config file via `--config path/to/config.yaml`
 
-Default configuration is located at `config/default.yaml`. You can create your own configuration file and specify it with `--config path/to/config.yaml`.
+The default configuration lives at `config/default.yaml`. CLI flags take precedence over the config file.
+
+## CLI Reference
+
+### `bac-nortia train`
+
+Train a model for phenotype prediction.
+
+#### Required
+
+| Flag | Description |
+|------|-------------|
+| `--phenotype PATH` | Path to phenotype TSV file |
+| `--variant TYPE:PATH` | Variant input as `TYPE:PATH` (repeatable). Types: `rtab`, `vcf`, `panfeed`, `burden` |
+
+#### Data options
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--phenotype-column NAME` | last column | Column name in phenotype file to use as target |
+| `--regions PATH` | — | Regions TSV for burden analysis (required when using `burden` input type) |
+| `--clusters PATH` | — | TSV with `Sample` and `Cluster` columns for grouped splitting; ensures samples from the same cluster don't span train/val/test splits |
+| `--config PATH` | — | Path to YAML config file |
+| `--save-variants` | off | Save the filtered variants matrix to disk and reload it on subsequent runs, skipping the filtering step |
+| `--float-rtab` | off | Accept an Rtab variant file with float values (e.g. embeddings) instead of binary values |
+
+#### Preprocessing
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--min-af FLOAT` | `0.01` | Minimum allele frequency filter |
+| `--max-af FLOAT` | `0.99` | Maximum allele frequency filter |
+| `--correlation-threshold FLOAT` | `0.95` | Pearson correlation threshold for feature clustering; features above this threshold are deduplicated |
+
+#### Model
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--model NAME` | `xgboost` | Model to train. Choices: `xgboost`, `catboost`, `lightgbm`, `tabnet`, `tabpfn` |
+| `--n-optuna-trials INT` | `50` | Number of Optuna hyperparameter tuning trials |
+| `--cv-folds INT` | `5` | Cross-validation folds used during tuning |
+| `--random-seed INT` | — | Random seed for reproducibility (default: no seed) |
+| `--model-params MODEL:KEY=VALUE` | — | Override or fix a model hyperparameter (repeatable). Value can be a scalar or a range `[min,max]` for Optuna tuning. Example: `xgboost:max_depth=6` or `lightgbm:num_leaves=[15,127]` |
+
+#### SHAP analysis
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--shap-cluster-handling MODE` | `expand` | How correlated features appear in SHAP output. `representative`: only kept features. `expand`: propagate the representative's SHAP score to all dropped cluster members |
+| `--shap-importance-threshold FLOAT` | — | Minimum SHAP importance value; features below this are excluded from the output (default: no threshold) |
+| `--no-shap` | off | Skip SHAP analysis entirely |
+
+#### Resources
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--n-jobs INT` | `8` | Number of parallel jobs |
+| `--use-gpu` / `--no-use-gpu` | off | Enable GPU acceleration where supported (XGBoost, LightGBM, CatBoost) |
+
+#### Output
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--output-dir PATH` | `results` | Directory to write all outputs |
+| `--skip-test-split` | off | Skip the internal hold-out test split and use all provided data for training and validation; SHAP will run on the validation set instead |
+
+---
+
+### `bac-nortia predict`
+
+Make predictions with a trained model on new variant data.
+
+#### Required
+
+| Flag | Description |
+|------|-------------|
+| `--model-path PATH` | Path to the trained model directory (the `model/` subfolder created by `train`) |
+| `--variant TYPE:PATH` | Variant input as `TYPE:PATH` (repeatable). Same types as `train` |
+| `--output PATH` | Path to save the predictions TSV |
+
+#### Optional
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--regions PATH` | — | Regions TSV for burden analysis |
+| `--allow-missing-variants` | off | Warn instead of crashing when the prediction dataset is missing variants seen during training |
 
 ## Example Commands
 
-### Training with Rtab data:
+### Train on Rtab data
 ```bash
-bac-nortia train \\
-  --phenotype data.tsv \\
-  --variant rtab:gene_presence_absence.Rtab \\
+bac-nortia train \
+  --phenotype data.tsv \
+  --variant rtab:gene_presence_absence.Rtab \
   --output-dir results_rtab
 ```
 
-### Training with VCF data and custom parameters:
+### Train on VCF data with custom parameters
 ```bash
-bac-nortia train \\
-  --phenotype data.tsv \\
-  --variant vcf:common.vcf.gz \\
-  --model lightgbm \\
-  --n-optuna-trials 100 \\
-  --correlation-threshold 0.90 \\
+bac-nortia train \
+  --phenotype data.tsv \
+  --variant vcf:common.vcf.gz \
+  --model lightgbm \
+  --n-optuna-trials 100 \
+  --correlation-threshold 0.90 \
   --output-dir results_lightgbm
 ```
 
-### Training with PanFeed data:
+### Train on PanFeed data
 ```bash
-bac-nortia train \\
-  --phenotype data.tsv \\
-  --variant panfeed:hashes_to_patterns.tsv \\
-  --model catboost \\
+bac-nortia train \
+  --phenotype data.tsv \
+  --variant panfeed:hashes_to_patterns.tsv \
+  --model catboost \
   --output-dir results_panfeed
 ```
 
-### Training with Burden analysis:
+### Train on Burden data
 ```bash
-bac-nortia train \\
-  --phenotype data.tsv \\
-  --variant burden:rare.vcf.gz \\
-  --regions regions.tsv \\
-  --model tabnet \\
+bac-nortia train \
+  --phenotype data.tsv \
+  --variant burden:rare.vcf.gz \
+  --regions regions.tsv \
+  --model tabnet \
   --output-dir results_burden
 ```
 
-### Making predictions with a trained model:
+### Train with fixed and range hyperparameters
 ```bash
-bac-nortia predict \\
-  --model-path results_rtab/model \\
-  --variant rtab:gene_presence_absence.Rtab \\
+bac-nortia train \
+  --phenotype data.tsv \
+  --variant rtab:gene_presence_absence.Rtab \
+  --model xgboost \
+  --model-params xgboost:n_estimators=500 \
+  --model-params xgboost:max_depth=[3,8] \
+  --output-dir results_custom
+```
+
+### Train using all data (no test split), grouped by cluster
+```bash
+bac-nortia train \
+  --phenotype data.tsv \
+  --variant rtab:gene_presence_absence.Rtab \
+  --clusters clusters.tsv \
+  --skip-test-split \
+  --output-dir results_grouped
+```
+
+### Make predictions
+```bash
+bac-nortia predict \
+  --model-path results_rtab/model \
+  --variant rtab:gene_presence_absence.Rtab \
   --output predictions.tsv
 ```
 
+## Pipeline Overview
+
+### Training
+
+1. Load phenotype and variant files
+2. Align samples across all inputs
+3. Filter variants by allele frequency (`--min-af` / `--max-af`)
+4. Cluster and remove correlated features (`--correlation-threshold`)
+5. Split into train / validation / test sets (`--clusters to avoid lineage overlap between subsets`)
+6. Tune hyperparameters with Optuna (`--n-optuna-trials`, `--cv-folds`)
+7. Refit best model with early stopping on the validation set
+8. Evaluate on all splits; save predictions and confusion matrices
+9. Compute SHAP feature importance (unless `--no-shap`)
+10. Save model and training metadata
+
+### Outputs
+
+#### Predictions and metrics
+
+**`predictions_{split}.tsv`** — produced for every split (`train`, `val`, `test`).
+
+| Column | Description |
+|--------|-------------|
+| `sample` | Sample identifier |
+| `y_true` | Ground-truth label or value |
+| `y_pred` | Predicted label or value |
+| `y_proba` | Predicted probability of the positive class (binary tasks only) |
+
+**`confusion_matrix_{split}.png`** — 150 dpi PNG produced for every split (`train`, `val`, `test`) for binary classification tasks. The test split confusion matrix is omitted only when `--skip-test-split` is used.
+
+**`metrics.tsv`** — long-format table with columns `split`, `metric`, `value`. A row exists for every (split, metric) combination.
+
+*Binary classification metrics:* `accuracy`, `balanced_accuracy`, `f1`, `precision`, `recall`, `mcc`, `auc_roc`
+
+*Continuous regression metrics:* `r2`, `rmse`, `mae`, `pearson_r`, `pearson_p`
+
+**`best_params.tsv`** — single-row TSV containing the best hyperparameter values found by Optuna.
+
+#### Feature importance and SHAP
+
+**`shap_importance.tsv`** — raw per-feature importance computed from the test set (or validation set when `--skip-test-split` is used). SHAP values are computed with `TreeExplainer` for XGBoost, CatBoost, and LightGBM, and with `KernelExplainer` for TabNet and TabPFN.
+
+| Column | Description |
+|--------|-------------|
+| `feature` | Feature name |
+| `mean_abs_shap` | Mean absolute SHAP value across samples |
+| `rank` | Rank by importance (1 = most important) |
+
+**`shap_summary.png`** — SHAP beeswarm plot for the top N features (default 20, controlled by `shap_top_n` in the config). Each dot is one sample; colour encodes feature value; x-axis shows the SHAP value (impact on model output).
+
+**`feature_importance_with_clusters.tsv`** — top-N features enriched with correlation-cluster metadata. The schema depends on `--shap-cluster-handling`:
+
+*`representative` mode:*
+
+| Column | Description |
+|--------|-------------|
+| `feature` | Kept (representative) feature name |
+| `mean_abs_shap` | Mean absolute SHAP value |
+| `rank` | Importance rank |
+| `cluster_members` | Semicolon-separated list of dropped correlated features |
+| `cluster_size` | Number of dropped cluster members |
+
+*`expand` mode (default):*
+
+| Column | Description |
+|--------|-------------|
+| `feature` | Feature name (representative or dropped cluster member) |
+| `shap_value` | SHAP value (dropped members inherit the representative's value) |
+| `rank` | Rank after expansion |
+| `in_cluster` | Whether this feature belongs to a correlation cluster |
+| `cluster_representative` | Name of the representative feature for this cluster |
+| `was_dropped` | `True` for features removed during correlation filtering |
+| `original_rank` | Rank before cluster expansion (`null` for dropped members) |
+
+**`important_features.tsv`** — same schema as `feature_importance_with_clusters.tsv` in `expand` mode. Written only when `shap_cluster_handling = expand` and `export_all_important_features: true` (both are defaults). Use this file as the primary list of biologically relevant features, as it includes all correlated variants grouped under each representative.
+
+#### Correlation clusters
+
+**`correlation_clusters.tsv`** — tab-separated file with one cluster per line. The first field is the representative (kept) feature; subsequent fields are the dropped correlated features.
+
+```
+representative_feature<TAB>dropped_member_1<TAB>dropped_member_2<TAB>...
+```
+
+#### Model and metadata
+
+**`model/`** — serialised model directory, loadable by `bac-nortia predict --model-path`.
+
+**`training_metadata.json`** — records the settings used during training so that the prediction pipeline can reproduce the same preprocessing:
+
+```json
+{
+  "model_type": "xgboost",
+  "task_type": "binary",
+  "feature_names": ["gene_A", "gene_B", "..."],
+  "min_af": 0.01,
+  "max_af": 0.99,
+  "correlation_threshold": 0.95
+}
+```
+
+**`pipeline.log`** — full timestamped log of the run.
+
 ## Feature Correlation Mechanism
 
-The pipeline includes correlation filtering to remove highly correlated features. Features with correlation coefficients above the threshold (default 0.95) are clustered together, and redundant features are removed while preserving one representative from each cluster.
-
-## Training and Prediction Pipeline
-
-1. **Training**: Use `bac-nortia train` command with phenotype data and variant inputs
-2. **Prediction**: Use `bac-nortia predict` command with a trained model and new variant data
-
-The full pipeline includes data loading, preprocessing (filtering by allele frequency and correlation), model training with hyperparameter optimization, evaluation, and SHAP analysis for interpretability.
+Features with a Pearson correlation above `--correlation-threshold` (default 0.95) are grouped into clusters. One representative per cluster is kept; the rest are dropped. SHAP analysis can either report only the representative (`--shap-cluster-handling representative`) or propagate its importance score to all cluster members (`--shap-cluster-handling expand`, the default).
 
 ## Testing
 
-The test suite has two flavours, depending on whether TabPFN is installed.
-
-**Core tests** (fast, no model download; 103 tests, 7 skipped):
+**Core tests** (no model download; ~103 tests, 7 skipped when TabPFN is absent):
 ```bash
 uv pip install -e ".[dev]"
 uv run pytest tests/ -v
 ```
 
-**Full tests including TabPFN** (requires HuggingFace authentication; downloads ~400 MB on first run):
+**Full tests including TabPFN** (requires HuggingFace auth; downloads ~400 MB on first run):
 ```bash
 uv pip install -e ".[dev,tabpfn]"
-hf auth login          # one-time setup — or export HF_TOKEN=...
+hf auth login   # one-time setup — or export HF_TOKEN=...
 uv run pytest tests/ -v
 ```
 
-The 7 TabPFN tests are automatically skipped when `tabpfn` is not installed and run
-when it is, with no test-code changes required.
+The TabPFN tests are automatically skipped when `tabpfn` is not installed and enabled when it is, with no test-code changes required.
 
-The CI `test-tabpfn` job is skipped by default. To trigger it, include `[test-tabpfn]`
-in the commit message, or use the **Run workflow** button on GitHub Actions. The
-repository must have an `HF_TOKEN` secret set (a HuggingFace read token whose owner has
-accepted the terms at huggingface.co/Prior-Labs/tabpfn_2_5).
+The CI `test-tabpfn` job is skipped by default. To trigger it, include `[test-tabpfn]` in the commit message or use the **Run workflow** button on GitHub Actions. The repository must have an `HF_TOKEN` secret set (a HuggingFace read token whose owner has accepted the terms at huggingface.co/Prior-Labs/tabpfn_2_5).
