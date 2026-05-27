@@ -221,7 +221,7 @@ bac-nortia predict \
 2. Align samples across all inputs
 3. Filter variants by allele frequency (`--min-af` / `--max-af`)
 4. Cluster and remove correlated features (`--correlation-threshold`)
-5. Split into train / validation / test sets
+5. Split into train / validation / test sets (`--clusters to avoid lineage overlap between subsets`)
 6. Tune hyperparameters with Optuna (`--n-optuna-trials`, `--cv-folds`)
 7. Refit best model with early stopping on the validation set
 8. Evaluate on all splits; save predictions and confusion matrices
