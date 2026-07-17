@@ -224,3 +224,54 @@ class TestSplitData:
         assert ds.X_val.shape[0] == len(ds.y_val)
         assert ds.X_test.shape[0] == len(ds.y_test)
         assert ds.X_train.shape[1] == 10
+
+
+# ===========================================================================
+# CorrelationFilter.transform + train-only fitting (bug #4)
+# ===========================================================================
+
+
+def _corr_data() -> tuple[np.ndarray, list[str]]:
+    """20 samples × 5 features; f0 and f1 are perfectly correlated."""
+    rng = np.random.default_rng(7)
+    base = rng.standard_normal(20)
+    X = np.column_stack([
+        base, base,
+        rng.standard_normal(20),
+        rng.standard_normal(20),
+        rng.standard_normal(20),
+    ]).astype(np.float32)
+    return X, ["f0", "f1", "f2", "f3", "f4"]
+
+
+def test_transform_selects_kept_columns_on_new_rows():
+    X, names = _corr_data()
+    cf = CorrelationFilter(threshold=0.95)
+    cf.fit_transform(X, names)
+
+    new_rows = np.random.default_rng(0).standard_normal((7, 5)).astype(np.float32)
+    out = cf.transform(new_rows)
+
+    assert out.shape == (7, len(cf.kept_names))
+    assert np.allclose(out, new_rows[:, cf.kept_indices])
+
+
+def test_transform_before_fit_raises():
+    cf = CorrelationFilter(threshold=0.95)
+    with pytest.raises(ValueError):
+        cf.transform(np.zeros((3, 2), dtype=np.float32))
+
+
+def test_fit_on_subset_ignores_unseen_rows():
+    # f0 and f1 are orthogonal within this (train) subset -> both are kept
+    train = np.array([[0, 0], [1, 0], [0, 1], [1, 1]], dtype=np.float32)
+    cf = CorrelationFilter(threshold=0.9)
+    _, kept = cf.fit_transform(train, ["f0", "f1"])
+    assert set(kept) == {"f0", "f1"}
+
+    # including extra correlated rows (as if test data leaked in) would collapse
+    # them to one feature — which is exactly why the pipeline fits on train only
+    full = np.vstack([train, np.array([[5, 5], [6, 6]], dtype=np.float32)])
+    cf_all = CorrelationFilter(threshold=0.9)
+    _, kept_all = cf_all.fit_transform(full, ["f0", "f1"])
+    assert len(kept_all) == 1

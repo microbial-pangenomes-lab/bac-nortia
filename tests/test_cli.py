@@ -215,8 +215,8 @@ class TestCLIWithMockExecution:
             # Check if the pipeline was initialized
             mock_pipeline.assert_called_once()
 
-            # call_args[0] sono gli argomenti posizionali (es. config)
-            # call_args[1] sono gli argomenti keyword (es. regions_path, skip_shap, save_variants)
+            # call_args[0] holds positional args (e.g. config)
+            # call_args[1] holds keyword args (e.g. regions_path, skip_shap, save_variants)
             call_args_pos = mock_pipeline.call_args[0][0]
             call_args_kw = mock_pipeline.call_args[1]
 
@@ -248,3 +248,45 @@ class TestCLIWithMockExecution:
 
             # Verify that the output directory is passed correctly
             assert mock_pipeline.call_args[0][0].output_dir == str(custom_output_dir)
+
+
+# ===========================================================================
+# use_gpu config precedence (bug #2)
+# ===========================================================================
+
+
+class TestUseGpuConfigPrecedence:
+    """The config-file value of use_gpu must survive when the CLI flag is absent."""
+
+    def _run_and_get_config(self, args):
+        with patch("bac_nortia.pipeline.NortiaPipeline") as mock_pipeline:
+            from bac_nortia.__main__ import main
+            with patch("sys.argv", ["bac-nortia"] + args):
+                try:
+                    main()
+                except SystemExit:
+                    pass
+            return mock_pipeline.call_args[0][0]
+
+    def _train_args(self, tmp_path, *extra):
+        return [
+            "train",
+            "--phenotype", "pheno.tsv",
+            "--variant", "rtab:features.Rtab",
+            "--output-dir", str(tmp_path),
+            "--no-shap",
+            *extra,
+        ]
+
+    def test_config_use_gpu_preserved_when_flag_absent(self, tmp_path):
+        # default.yaml sets use_gpu: true; without the flag it must stay True
+        config = self._run_and_get_config(self._train_args(tmp_path))
+        assert config.use_gpu is True
+
+    def test_no_use_gpu_flag_disables(self, tmp_path):
+        config = self._run_and_get_config(self._train_args(tmp_path, "--no-use-gpu"))
+        assert config.use_gpu is False
+
+    def test_use_gpu_flag_enables(self, tmp_path):
+        config = self._run_and_get_config(self._train_args(tmp_path, "--use-gpu"))
+        assert config.use_gpu is True
