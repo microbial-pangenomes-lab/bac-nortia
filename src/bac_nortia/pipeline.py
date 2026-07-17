@@ -17,9 +17,8 @@ from bac_nortia.io.rtab_panfeed import load_rtab_panfeed
 from bac_nortia.io.vcf import load_vcf
 from bac_nortia.io.burden import load_burden
 from bac_nortia.io.utils import align_samples, subset_matrix_to_samples
-from bac_nortia.preprocessing.filtering import filter_by_af
 from bac_nortia.preprocessing.correlation import CorrelationFilter
-from bac_nortia.preprocessing.splitting import split_data, split_data_grouped
+from bac_nortia.preprocessing.splitting import split_data, split_data_grouped, DataSplit
 from bac_nortia.models.registry import get_model
 from bac_nortia.models.tuning import tune_model
 from bac_nortia.evaluation.metrics import compute_metrics
@@ -91,53 +90,46 @@ class NortiaPipeline:
         unique_vals = phenotype.unique()
         task_type = "binary" if set(unique_vals).issubset({0, 1, 0.0, 1.0}) else "continuous"
         logger.info("Task type: %s (%d samples, %d unique values)", task_type, len(phenotype), len(unique_vals))
-        y = phenotype.values.astype(np.float64)
-        
+
         # --- Step 2: Load variant files ---
         dump_dir = out_dir if self.save_variants else Path("temp")
         filtered_matrix_path = dump_dir / "filtered_matrix.tsv.gz"
+        loaded_from_cache = filtered_matrix_path.exists() and self.save_variants
 
-        if filtered_matrix_path.exists() and self.save_variants:
+        if loaded_from_cache:
             logger.info("Found existing filtered matrix at %s. Loading and skipping cleanup...", filtered_matrix_path)
             variants_matrix_filtered = pd.read_csv(filtered_matrix_path, sep="\t", index_col=0, compression="gzip")
-            
+
             X_dense = variants_matrix_filtered.values
             feature_names = variants_matrix_filtered.columns.tolist()
             common_samples = variants_matrix_filtered.index.tolist()
-            
+
             corr_filter = CorrelationFilter(threshold=config.correlation_threshold)
             cluster_path = dump_dir / "correlation_clusters.tsv"
             if cluster_path.exists():
-                corr_filter.load(cluster_path)
+                corr_filter = CorrelationFilter.load(cluster_path)
         else:
-        
             if self.float_rtab:
                 for vtype, _ in config.variant_inputs:
                     if vtype != "rtab":
                         raise ValueError(f"--float-rtab is only supported for 'rtab' format. Received: {vtype}")
-                    
+
             matrices = []
-            all_feature_names = []
             sample_lists = [list(phenotype.index)]
 
             for vtype, vpath in config.variant_inputs:
                 logger.info("Loading variant: %s from %s", vtype, vpath)
+                loader = LOADERS[vtype]
+
+                kwargs = {
+                    "min_af": config.min_af,
+                    "max_af": config.max_af,
+                    "float_rtab": self.float_rtab,
+                }
                 if vtype == "burden":
                     if self.regions_path is None:
                         raise ValueError("Burden variant type requires --regions path")
-                    mat, feat_names, samp_names = load_burden(vpath, self.regions_path)
-                else:
-                    
-                    loader = LOADERS[vtype]
-
-                    kwargs = {
-                     "min_af": config.min_af,
-                     "max_af": config.max_af,
-                     "float_rtab": self.float_rtab
-                    }
-
-                if vtype == "burden":
-                    kwargs["regions_path"] = config.regions_path
+                    kwargs["regions_path"] = self.regions_path
 
                 mat, feat_names, samp_names = loader(vpath, **kwargs)
 
@@ -146,14 +138,11 @@ class NortiaPipeline:
                 sample_lists.append(samp_names)
 
             # --- Step 3: Align samples ---
-            print("step3 done")
             common_samples = align_samples(*sample_lists)
             logger.info("Common samples across all inputs: %d", len(common_samples))
 
             if len(common_samples) == 0:
                 raise ValueError("No common samples found across phenotype and variant files")
-
-            phenotype = phenotype.loc[common_samples]
 
             aligned_matrices = []
             for mat, feat_names, samp_names in matrices:
@@ -172,61 +161,76 @@ class NortiaPipeline:
 
             logger.info("Combined matrix: %d samples x %d features", X_sparse.shape[0], X_sparse.shape[1])
 
-            # --- Step 4: Correlation filtering ---
-            logger.info("Correlation filtering (threshold: %.2f)", config.correlation_threshold)
-            corr_filter = CorrelationFilter(
-                threshold=config.correlation_threshold,
-                chunk_size=config.correlation_chunk_size,
-            )
-            X_dense, feature_names = corr_filter.fit_transform(X_sparse, feature_names)
-            logger.info("After correlation filtering: %d features (%d clusters)",
-                        len(feature_names), len(corr_filter.clusters))
+        phenotype = phenotype.loc[common_samples]
+        y = phenotype.values.astype(np.float64)
 
-            corr_filter.save(out_dir / "correlation_clusters.tsv")
-                
-            logger.info("Dumping filtered matrix to disk...")
-            variants_matrix_filtered = pd.DataFrame(
-                X_dense, 
-                index=common_samples, 
-                columns=feature_names
-            )
-
-            if self.save_variants:
-                dump_dir.mkdir(parents=True, exist_ok=True)
-                variants_matrix_filtered.to_csv(filtered_matrix_path, sep="\t", compression="gzip")
-                corr_filter.save(dump_dir / "correlation_clusters.tsv")
-                logger.info("Filtered matrix saved to %s", filtered_matrix_path)
-
-        # --- Step 6: Train/val/test split ---
+        # --- Step 4: Train/val/test split ---
         stratify = task_type == "binary"
-        
         actual_test_size = 0.0 if self.skip_test_split else config.test_size
         if self.skip_test_split:
             logger.info("Skipping internal test split")
-            
+
+        split_placeholder = np.zeros((len(y), 1), dtype=np.float32)
         if self.clusters_path is not None:
             logger.info("Loading clusters from %s", self.clusters_path)
             clusters_df = pd.read_csv(self.clusters_path, sep="\t", header=None, names=["Sample", "Cluster"])
             cluster_map = dict(zip(clusters_df["Sample"], clusters_df["Cluster"]))
             logger.info("Applying Grouped Split: ensuring clusters do not overlap")
-            sample_names = list(phenotype.index)
-            groups = np.array([cluster_map.get(name, name) for name in sample_names])
-            
-            split = split_data_grouped(
-                X_dense, y,
+            groups = np.array([cluster_map.get(name, name) for name in list(phenotype.index)])
+            idx_split = split_data_grouped(
+                split_placeholder, y,
                 groups=groups,
                 test_size=actual_test_size,
                 val_size=config.val_size,
                 seed=config.random_seed,
             )
         else:
-            split = split_data(
-                X_dense, y,
+            idx_split = split_data(
+                split_placeholder, y,
                 test_size=actual_test_size,
                 val_size=config.val_size,
                 stratify=stratify,
                 seed=config.random_seed,
             )
+        train_idx, val_idx, test_idx = idx_split.train_idx, idx_split.val_idx, idx_split.test_idx
+
+        # --- Step 5: Correlation filtering ---
+        if not loaded_from_cache:
+            logger.info("Correlation filtering (threshold: %.2f)", config.correlation_threshold)
+            corr_filter = CorrelationFilter(
+                threshold=config.correlation_threshold,
+                chunk_size=config.correlation_chunk_size,
+            )
+            corr_filter.fit_transform(X_sparse[train_idx], feature_names)
+            X_dense = corr_filter.transform(X_sparse)
+            feature_names = corr_filter.kept_names
+            logger.info("After correlation filtering: %d features (%d clusters)",
+                        len(feature_names), len(corr_filter.clusters))
+
+            corr_filter.save(out_dir / "correlation_clusters.tsv")
+
+            if self.save_variants:
+                dump_dir.mkdir(parents=True, exist_ok=True)
+                variants_matrix_filtered = pd.DataFrame(
+                    X_dense,
+                    index=common_samples,
+                    columns=feature_names,
+                )
+                variants_matrix_filtered.to_csv(filtered_matrix_path, sep="\t", compression="gzip")
+                corr_filter.save(dump_dir / "correlation_clusters.tsv")
+                logger.info("Filtered matrix saved to %s", filtered_matrix_path)
+
+        split = DataSplit(
+            X_train=X_dense[train_idx],
+            X_val=X_dense[val_idx],
+            X_test=X_dense[test_idx],
+            y_train=y[train_idx],
+            y_val=y[val_idx],
+            y_test=y[test_idx],
+            train_idx=train_idx,
+            val_idx=val_idx,
+            test_idx=test_idx,
+        )
         logger.info("Split: train=%d, val=%d, test=%d",
                     len(split.y_train), len(split.y_val), len(split.y_test))
 
@@ -295,7 +299,7 @@ class NortiaPipeline:
         if not self.skip_shap:
             logger.info("Computing SHAP values")
             try:
-                # Added: Use validation set for SHAP if test split is skipped or empty
+                # Use validation set for SHAP if test split is skipped or empty
                 shap_data = split.X_test if not self.skip_test_split and len(split.y_test) > 0 else split.X_val
                 
                 shap_values, shap_names = compute_shap_values(
@@ -355,6 +359,7 @@ class NortiaPipeline:
                 "min_af": config.min_af,
                 "max_af": config.max_af,
                 "correlation_threshold": config.correlation_threshold,
+                "float_rtab": self.float_rtab,
             }
             metadata_path = out_dir / "training_metadata.json"
             with open(metadata_path, "w") as f:

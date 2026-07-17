@@ -52,6 +52,23 @@ test_error_handling() {
     fi
 }
 
+check_metadata() {
+    local test_name="$1"
+    local metadata_file="$2"
+    local pattern="$3"
+
+    TOTAL_TESTS=$((TOTAL_TESTS + 1))
+    if [ -f "$metadata_file" ] && grep -q "$pattern" "$metadata_file"; then
+        echo -e "${GREEN}✓ Metadata check passed: $test_name${NC}"
+        PASSED_TESTS=$((PASSED_TESTS + 1))
+        return 0
+    else
+        echo -e "${RED}✗ Metadata check failed: $test_name (expected '$pattern' in $metadata_file)${NC}"
+        FAILED_TESTS=$((FAILED_TESTS + 1))
+        return 1
+    fi
+}
+
 TEMP_DIR=$(mktemp -d)
 TRAIN_OUTPUT_DIR="$TEMP_DIR/train_output"
 PREDICT_OUTPUT_DIR="$TEMP_DIR/predict_output"
@@ -129,6 +146,29 @@ if [ -f "$TEST_DATA_DIR/hashes_to_patterns.tsv" ]; then
         --cv-folds 2 \
         --output-dir $TRAIN_OUTPUT_DIR/train_multiple_variants \
         --no-shap"
+fi
+
+if [ -f "$TEST_DATA_DIR/rare.vcf.gz" ] && [ -f "$TEST_DATA_DIR/regions.tsv" ]; then
+    run_test "Train with burden data (xgboost)" \
+    "train \
+        --phenotype $TEST_DATA_DIR/data.tsv \
+        --variant burden:$TEST_DATA_DIR/rare.vcf.gz \
+        --regions $TEST_DATA_DIR/regions.tsv \
+        --phenotype-column phenotype \
+        --min-af 0.0 \
+        --n-optuna-trials 1 \
+        --cv-folds 2 \
+        --output-dir $TRAIN_OUTPUT_DIR/train_burden \
+        --no-shap"
+
+    if [ -d "$TRAIN_OUTPUT_DIR/train_burden" ]; then
+        run_test "Predict using burden model" \
+        "predict \
+            --model-path $TRAIN_OUTPUT_DIR/train_burden \
+            --variant burden:$TEST_DATA_DIR/rare.vcf.gz \
+            --regions $TEST_DATA_DIR/regions.tsv \
+            --output $PREDICT_OUTPUT_DIR/predictions_burden.tsv"
+    fi
 fi
 
 if [ -d "$TRAIN_OUTPUT_DIR/train_rtab_xgboost" ]; then
@@ -292,6 +332,12 @@ run_test "Train with float-rtab flag for embeddings" \
     --cv-folds 2 \
     --output-dir $TRAIN_OUTPUT_DIR/train_with_float_rtab \
     --no-shap"
+
+check_metadata "float_rtab=true persisted for float-rtab model" \
+    "$TRAIN_OUTPUT_DIR/train_with_float_rtab/training_metadata.json" '"float_rtab": true'
+
+check_metadata "float_rtab=false persisted for regular model" \
+    "$TRAIN_OUTPUT_DIR/train_rtab_xgboost/training_metadata.json" '"float_rtab": false'
 
 test_error_handling "Invalid combination: float-rtab with VCF" \
 "train \

@@ -40,7 +40,7 @@ def main():
         regions_path = cli.pop("regions_path", None)
         clusters_path = cli.pop("clusters_path", None)
         
-        use_gpu_cli = cli.pop("use_gpu", False)
+        use_gpu_cli = cli.pop("use_gpu", None)
         save_variants_cli = cli.pop("save_variants", False)
         float_rtab_cli = cli.pop("float_rtab", False)
         skip_test_split_cli = cli.pop("skip_test_split", False)

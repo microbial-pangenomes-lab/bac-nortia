@@ -234,6 +234,71 @@ class TestPredictionPipelineEdgeCases:
         }
         
         variant_inputs = [("invalid_type", "dummy_path")]
-        
+
         with pytest.raises(KeyError):
             pp.load_and_validate_data(variant_inputs)
+
+
+class TestPredictionFloatRtab:
+    """Regression tests for float_rtab handling in prediction (bug #3)."""
+
+    def _pp(self, mock_model_path, float_rtab):
+        pp = PredictionPipeline(model_path=mock_model_path)
+        pp.training_metadata = {
+            "feature_names": ["gene_A", "gene_B", "gene_C"],
+            "min_af": 0.01,
+            "max_af": 0.99,
+            "float_rtab": float_rtab,
+        }
+        return pp
+
+    def test_preprocess_skips_af_for_float_rtab(self, mock_model_path):
+        """A float_rtab model must NOT re-run AF filtering at predict time."""
+        pp = self._pp(mock_model_path, float_rtab=True)
+        X = csr_matrix(np.array([[0.3, 0.0, 1.2], [0.0, 0.5, 0.0]], dtype=float))
+        names = ["gene_A", "gene_B", "gene_C"]
+
+        with patch("bac_nortia.prediction.filter_by_af") as mock_af:
+            X_proc = pp._preprocess_data(X, names, ["s1", "s2"])
+
+        mock_af.assert_not_called()
+        assert X_proc.shape == (2, 3)
+
+    def test_preprocess_applies_af_when_not_float_rtab(self, mock_model_path):
+        """A regular (non-float) model still applies AF filtering."""
+        pp = self._pp(mock_model_path, float_rtab=False)
+        X = csr_matrix(np.array([[1, 0, 1], [0, 1, 0]], dtype=float))
+        names = ["gene_A", "gene_B", "gene_C"]
+
+        with patch("bac_nortia.prediction.filter_by_af", return_value=(X, names)) as mock_af:
+            pp._preprocess_data(X, names, ["s1", "s2"])
+
+        mock_af.assert_called_once()
+
+    def test_float_rtab_defaults_false_for_legacy_metadata(self, mock_model_path):
+        """Models saved before the fix (no float_rtab key) behave as non-float."""
+        pp = PredictionPipeline(model_path=mock_model_path)
+        pp.training_metadata = {
+            "feature_names": ["gene_A", "gene_B", "gene_C"],
+            "min_af": 0.01,
+            "max_af": 0.99,
+        }
+        X = csr_matrix(np.array([[1, 0, 1], [0, 1, 0]], dtype=float))
+        names = ["gene_A", "gene_B", "gene_C"]
+
+        with patch("bac_nortia.prediction.filter_by_af", return_value=(X, names)) as mock_af:
+            pp._preprocess_data(X, names, ["s1", "s2"])
+
+        mock_af.assert_called_once()
+
+    def test_float_rtab_forwarded_to_loader(self, mock_model_path):
+        """load_and_validate_data must pass float_rtab down to the rtab loader."""
+        pp = self._pp(mock_model_path, float_rtab=True)
+        pp.training_metadata["feature_names"] = ["a"]
+
+        with patch("bac_nortia.prediction.load_rtab_panfeed") as mock_loader:
+            mock_loader.return_value = (csr_matrix(np.array([[1.0]])), ["a"], ["s1"])
+            pp.load_and_validate_data([("rtab", "x.Rtab")])
+
+        _, kwargs = mock_loader.call_args
+        assert kwargs.get("float_rtab") is True

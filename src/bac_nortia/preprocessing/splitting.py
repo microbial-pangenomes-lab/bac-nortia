@@ -44,7 +44,7 @@ def split_data_grouped(
     groups_split = groups[splittable_idx]
 
     # 3. First split on splittable data: (Train + Val) vs Test
-    # Added bypass for test_size == 0.0 to prevent scikit-learn InvalidParameterError
+    # Bypass test_size == 0.0 to avoid scikit-learn InvalidParameterError
     if test_size == 0.0:
         train_val_sub_idx = np.arange(len(splittable_idx))
         test_sub_idx = np.array([], dtype=int)
@@ -109,7 +109,7 @@ def split_data(
     strat = y if stratify else None
 
     # First split: train+val vs test
-    # Added bypass for test_size == 0.0 to prevent scikit-learn InvalidParameterError
+    # Bypass test_size == 0.0 to avoid scikit-learn InvalidParameterError
     if test_size == 0.0:
         train_val_idx = indices
         test_idx = np.array([], dtype=int)

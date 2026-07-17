@@ -173,7 +173,6 @@ def parse_args(argv: list[str] | None = None) -> dict:
         overrides["save_variants"] = args.save_variants
         overrides["float_rtab"] = args.float_rtab
         
-        # Added: pass the skip flag down to the pipeline configuration
         overrides["skip_test_split"] = args.skip_test_split
 
         # Parse model hyperparameters if provided

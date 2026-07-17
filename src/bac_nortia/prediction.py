@@ -21,9 +21,9 @@ from bac_nortia.evaluation.reports import save_predictions
 logger = logging.getLogger(__name__)
 
 LOADERS = {
-    "rtab": lambda path, min_af, max_af, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af),
+    "rtab": lambda path, min_af, max_af, float_rtab=False, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af, float_rtab=float_rtab),
     "vcf": lambda path, min_af, max_af, **kw: load_vcf(path, min_af=min_af, max_af=max_af),
-    "panfeed": lambda path, min_af, max_af, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af),
+    "panfeed": lambda path, min_af, max_af, float_rtab=False, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af, float_rtab=float_rtab),
     "burden": lambda path, min_af, max_af, regions_path=None, **kw: load_burden(
         path, 
         regions_path=regions_path, 
@@ -108,6 +108,7 @@ class PredictionPipeline:
 
         min_af = self.training_metadata["min_af"]
         max_af = self.training_metadata["max_af"]
+        float_rtab = self.training_metadata.get("float_rtab", False)
 
         for vtype, vpath in variant_inputs:
             logger.info("Loading variant: %s from %s", vtype, vpath)
@@ -120,7 +121,7 @@ class PredictionPipeline:
             else:
                 loader = LOADERS[vtype]
                 mat, feat_names, samp_names = loader(
-                    vpath, min_af=min_af, max_af=max_af
+                    vpath, min_af=min_af, max_af=max_af, float_rtab=float_rtab
                 )
 
             logger.info("  Loaded: %d samples x %d features", mat.shape[0], mat.shape[1])
@@ -224,10 +225,15 @@ class PredictionPipeline:
         # Apply AF filtering with training parameters
         min_af = self.training_metadata["min_af"]
         max_af = self.training_metadata["max_af"]
-        logger.info("Applying AF filtering (%.3f-%.3f)", min_af, max_af)
+        float_rtab = self.training_metadata.get("float_rtab", False)
 
-        X_filtered, feat_filtered = filter_by_af(X_sparse, feature_names, min_af, max_af)
-        logger.info("After AF filtering: %d features", len(feat_filtered))
+        if float_rtab:
+            logger.info("Skipping AF filtering (float_rtab model)")
+            X_filtered, feat_filtered = X_sparse, feature_names
+        else:
+            logger.info("Applying AF filtering (%.3f-%.3f)", min_af, max_af)
+            X_filtered, feat_filtered = filter_by_af(X_sparse, feature_names, min_af, max_af)
+            logger.info("After AF filtering: %d features", len(feat_filtered))
 
         # Build a map of feature name to column index after AF filtering
         feat_to_idx = {name: i for i, name in enumerate(feat_filtered)}

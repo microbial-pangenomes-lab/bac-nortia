@@ -109,6 +109,21 @@ class CorrelationFilter:
         X_filtered = X[:, kept_indices]
         return X_filtered, self.kept_names
 
+    def transform(self, X: np.ndarray | "csr_matrix") -> np.ndarray:
+        """Select the kept columns from X using indices learned in fit_transform.
+
+        Args:
+            X: Matrix (samples x features) with the same column order seen at fit.
+
+        Returns:
+            Dense matrix with only the kept columns.
+        """
+        if self.kept_indices is None:
+            raise ValueError("CorrelationFilter must be fitted before calling transform")
+        if issparse(X):
+            X = np.asarray(X.todense())
+        return X[:, self.kept_indices]
+
     def save(self, path: str | Path) -> None:
         """Save cluster info as TSV: one cluster per line (representative \\t member1 \\t member2 \\t ...)."""
         with open(path, "w") as f:
