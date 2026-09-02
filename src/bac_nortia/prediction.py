@@ -305,6 +305,14 @@ class PredictionPipeline:
         y_pred = self.model.predict(X)
         y_proba = self.model.predict_proba(X)
 
+        # Models trained before threshold tuning have no stored cut-off and keep
+        # whatever the wrapper's predict() does.
+        threshold = self.training_metadata.get("decision_threshold")
+        if (self.training_metadata["task_type"] == "binary"
+                and y_proba is not None and threshold is not None):
+            logger.info("Applying the training decision threshold: %.4f", float(threshold))
+            y_pred = (np.asarray(y_proba) >= float(threshold)).astype(int)
+
         # Save predictions
         save_predictions(
             y_true=np.zeros_like(y_pred),  # No true labels for prediction

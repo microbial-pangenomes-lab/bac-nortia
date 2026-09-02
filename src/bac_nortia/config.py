@@ -30,6 +30,14 @@ class NortiaConfig:
     test_size: float = 0.2
     val_size: float = 0.1
     random_seed: int | None = None
+    # Balance the phenotype classes across splits (binary targets only).
+    # Independent of clusters_path, which groups by lineage/ST.
+    stratify_split: bool = True
+
+    # Decision threshold (binary tasks)
+    # "val_mcc" tunes the cut-off on the validation split, "fixed" keeps decision_threshold
+    threshold_strategy: str = "val_mcc"
+    decision_threshold: float = 0.5
 
     # Model
     model: str = "xgboost"

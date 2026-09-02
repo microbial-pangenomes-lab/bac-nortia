@@ -69,6 +69,40 @@ check_metadata() {
     fi
 }
 
+check_absent() {
+    local test_name="$1"
+    local file="$2"
+    local pattern="$3"
+
+    TOTAL_TESTS=$((TOTAL_TESTS + 1))
+    if [ -f "$file" ] && ! grep -q "$pattern" "$file"; then
+        echo -e "${GREEN}✓ Absence check passed: $test_name${NC}"
+        PASSED_TESTS=$((PASSED_TESTS + 1))
+        return 0
+    else
+        echo -e "${RED}✗ Absence check failed: $test_name ('$pattern' should not be in $file)${NC}"
+        FAILED_TESTS=$((FAILED_TESTS + 1))
+        return 1
+    fi
+}
+
+check_python() {
+    local test_name="$1"
+    local snippet="$2"
+
+    TOTAL_TESTS=$((TOTAL_TESTS + 1))
+    echo -e "\n${YELLOW}=== Checking: $test_name ===${NC}"
+    if uv run python -c "$snippet"; then
+        echo -e "${GREEN}✓ Check passed: $test_name${NC}"
+        PASSED_TESTS=$((PASSED_TESTS + 1))
+        return 0
+    else
+        echo -e "${RED}✗ Check failed: $test_name${NC}"
+        FAILED_TESTS=$((FAILED_TESTS + 1))
+        return 1
+    fi
+}
+
 TEMP_DIR=$(mktemp -d)
 TRAIN_OUTPUT_DIR="$TEMP_DIR/train_output"
 PREDICT_OUTPUT_DIR="$TEMP_DIR/predict_output"
@@ -288,7 +322,45 @@ if [ -f "$TEST_DATA_DIR/clusters.txt" ]; then
         --cv-folds 2 \
         --output-dir $TRAIN_OUTPUT_DIR/train_with_clusters \
         --no-shap"
+
+    # --- Class stratification (--stratify-split) ------------------------------
+    # Orthogonal to --clusters: that groups by lineage/ST, this balances the
+    # classes. split_data_grouped logs the class balance only when stratifying,
+    # which is what separates this run from train_with_clusters above.
+    run_test "Train grouped but without class stratification" \
+    "train \
+        --phenotype $TEST_DATA_DIR/data.tsv \
+        --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+        --phenotype-column phenotype \
+        --clusters $TEST_DATA_DIR/clusters.txt \
+        --no-stratify-split \
+        --n-optuna-trials 1 \
+        --cv-folds 2 \
+        --output-dir $TRAIN_OUTPUT_DIR/train_no_stratify_grouped \
+        --no-shap"
+
+    check_metadata "stratification on by default with --clusters" \
+        "$TRAIN_OUTPUT_DIR/train_with_clusters/pipeline.log" "Grouped split class balance"
+
+    check_absent "--no-stratify-split disables it" \
+        "$TRAIN_OUTPUT_DIR/train_no_stratify_grouped/pipeline.log" "Grouped split class balance"
 fi
+
+# Needs no clusters file: this is the axis check, that --stratify-split stands
+# on its own and the run takes the ungrouped path.
+run_test "Train without class stratification and without clusters" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+    --phenotype-column phenotype \
+    --no-stratify-split \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --output-dir $TRAIN_OUTPUT_DIR/train_no_stratify_plain \
+    --no-shap"
+
+check_absent "no --clusters means no grouped split" \
+    "$TRAIN_OUTPUT_DIR/train_no_stratify_plain/pipeline.log" "Applying Grouped Split"
 
 run_test "Train with save-variants flag and custom output directory" \
 "train \
@@ -320,6 +392,131 @@ run_test "Train with explicit random-seed" \
     --n-optuna-trials 1 \
     --cv-folds 2 \
     --output-dir $TRAIN_OUTPUT_DIR/train_with_seed \
+    --no-shap"
+
+# --- Decision threshold (--threshold-strategy / --decision-threshold) ---------
+# Both runs share --random-seed 42, so they fit the same model and differ only in
+# the cut-off. That is what makes the comparison between them exact.
+
+run_test "Train with a fixed decision threshold (0.3)" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+    --phenotype-column phenotype \
+    --threshold-strategy fixed \
+    --decision-threshold 0.3 \
+    --random-seed 42 \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --output-dir $TRAIN_OUTPUT_DIR/train_threshold_low \
+    --no-shap"
+
+run_test "Train with a fixed decision threshold (0.9)" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+    --phenotype-column phenotype \
+    --threshold-strategy fixed \
+    --decision-threshold 0.9 \
+    --random-seed 42 \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --output-dir $TRAIN_OUTPUT_DIR/train_threshold_high \
+    --no-shap"
+
+run_test "Train a continuous target (threshold does not apply)" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+    --phenotype-column covariate1 \
+    --random-seed 42 \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --output-dir $TRAIN_OUTPUT_DIR/train_threshold_continuous \
+    --no-shap"
+
+check_metadata "threshold_strategy=fixed persisted" \
+    "$TRAIN_OUTPUT_DIR/train_threshold_low/training_metadata.json" '"threshold_strategy": "fixed"'
+
+check_metadata "decision_threshold=0.3 persisted" \
+    "$TRAIN_OUTPUT_DIR/train_threshold_low/training_metadata.json" '"decision_threshold": 0.3'
+
+check_metadata "threshold_strategy defaults to val_mcc" \
+    "$TRAIN_OUTPUT_DIR/train_rtab_xgboost/training_metadata.json" '"threshold_strategy": "val_mcc"'
+
+check_metadata "metrics.tsv records the threshold used" \
+    "$TRAIN_OUTPUT_DIR/train_threshold_low/metrics.tsv" '^model.*decision_threshold'
+
+check_absent "continuous target gets no decision threshold" \
+    "$TRAIN_OUTPUT_DIR/train_threshold_continuous/metrics.tsv" 'decision_threshold'
+
+check_python "y_pred honours the stored threshold, not 0.5" \
+"import json
+import pandas as pd
+for name in ['train_threshold_low', 'train_threshold_high']:
+    d = '$TRAIN_OUTPUT_DIR/' + name
+    t = json.load(open(d + '/training_metadata.json'))['decision_threshold']
+    p = pd.read_csv(d + '/predictions_test.tsv', sep='\t')
+    expected = (p['y_proba'] >= t).astype(int)
+    assert (p['y_pred'].astype(int) == expected).all(), name + ': y_pred ignores the threshold'
+    print(name, 'threshold', t, 'positives', int(p['y_pred'].sum()))"
+
+# Compared within each run, not across them: --random-seed does not reach the
+# Optuna sampler, so two runs fit different models and their probabilities differ.
+check_python "the threshold moves the outcome away from the 0.5 default" \
+"import json
+import pandas as pd
+moved = 0
+for name in ['train_threshold_low', 'train_threshold_high']:
+    d = '$TRAIN_OUTPUT_DIR/' + name
+    t = json.load(open(d + '/training_metadata.json'))['decision_threshold']
+    p = pd.read_csv(d + '/predictions_test.tsv', sep='\t')
+    stored = (p['y_proba'] >= t).astype(int)
+    default = (p['y_proba'] >= 0.5).astype(int)
+    if t < 0.5:
+        assert stored.sum() >= default.sum(), name + ': lowering the threshold lost positives'
+    else:
+        assert stored.sum() <= default.sum(), name + ': raising the threshold gained positives'
+    moved += int((stored != default).any())
+    print(name, 'threshold', t, '->', int(stored.sum()), 'positives vs', int(default.sum()), 'at 0.5')
+assert moved, 'neither threshold changed the outcome versus the 0.5 default'"
+
+# Both runs above pass --random-seed 42. Optuna's sampler is seeded from it, so
+# they fit the same model and their probabilities must agree exactly.
+check_python "the same --random-seed reproduces the same model" \
+"import numpy as np
+import pandas as pd
+low = pd.read_csv('$TRAIN_OUTPUT_DIR/train_threshold_low/predictions_test.tsv', sep='\t')
+high = pd.read_csv('$TRAIN_OUTPUT_DIR/train_threshold_high/predictions_test.tsv', sep='\t')
+assert np.allclose(low['y_proba'], high['y_proba']), 'same seed gave different probabilities'
+a = pd.read_csv('$TRAIN_OUTPUT_DIR/train_threshold_low/best_params.tsv', sep='\t')
+b = pd.read_csv('$TRAIN_OUTPUT_DIR/train_threshold_high/best_params.tsv', sep='\t')
+assert a.equals(b), 'same seed chose different hyperparameters'
+print('reproducible: max proba difference', float(np.max(np.abs(low['y_proba'] - high['y_proba']))))"
+
+run_test "Predict with a model carrying a fixed threshold" \
+"predict \
+    --model-path $TRAIN_OUTPUT_DIR/train_threshold_low \
+    --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+    --output $PREDICT_OUTPUT_DIR/predictions_threshold.tsv"
+
+check_python "predict reapplies the stored threshold" \
+"import json
+import pandas as pd
+t = json.load(open('$TRAIN_OUTPUT_DIR/train_threshold_low/training_metadata.json'))['decision_threshold']
+p = pd.read_csv('$PREDICT_OUTPUT_DIR/predictions_threshold.tsv', sep='\t')
+assert (p['y_pred'].astype(int) == (p['y_proba'] >= t).astype(int)).all(), 'predict ignored the threshold'
+print('predict used threshold', t)"
+
+test_error_handling "Invalid threshold strategy" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+    --phenotype-column phenotype \
+    --threshold-strategy nonsense \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --output-dir $TRAIN_OUTPUT_DIR/train_error_threshold_strategy \
     --no-shap"
 
 run_test "Train with float-rtab flag for embeddings" \

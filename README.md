@@ -78,7 +78,8 @@ Train a model for phenotype prediction.
 |------|---------|-------------|
 | `--phenotype-column NAME` | last column | Column name in phenotype file to use as target |
 | `--regions PATH` | — | Regions TSV for burden analysis (required when using `burden` input type) |
-| `--clusters PATH` | — | TSV with `Sample` and `Cluster` columns for grouped splitting; ensures samples from the same cluster don't span train/val/test splits |
+| `--clusters PATH` | — | TSV with `Sample` and `Cluster` columns; groups the split by lineage/ST so samples from the same cluster don't span train/val/test |
+| `--stratify-split` / `--no-stratify-split` | on | Balance the phenotype classes across the splits (binary targets only). Independent of `--clusters` — see [Splitting](#splitting) |
 | `--config PATH` | — | Path to YAML config file |
 | `--save-variants` | off | Save the filtered variants matrix to disk and reload it on subsequent runs, skipping the filtering step |
 | `--float-rtab` | off | Accept an Rtab variant file with float values (e.g. embeddings) instead of binary values |
@@ -90,6 +91,19 @@ Train a model for phenotype prediction.
 | `--min-af FLOAT` | `0.01` | Minimum allele frequency filter |
 | `--max-af FLOAT` | `0.99` | Maximum allele frequency filter |
 | `--correlation-threshold FLOAT` | `0.95` | Pearson correlation threshold for feature clustering; features above this threshold are deduplicated |
+
+#### Decision threshold (binary tasks)
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--threshold-strategy {val_mcc,fixed}` | `val_mcc` | `val_mcc` picks the probability cut-off that maximises MCC on the validation split; `fixed` always uses `--decision-threshold` |
+| `--decision-threshold FLOAT` | `0.5` | Cut-off used by the `fixed` strategy, and whenever tuning is impossible (no probabilities, or a validation split holding a single class) |
+
+On an imbalanced target a well-calibrated model puts its positives well below
+0.5, so a fixed cut-off can predict a single class even when the ranking is
+perfect. Tuning the cut-off on validation avoids that; the value used is written
+to `metrics.tsv` and `training_metadata.json`, and `bac-nortia predict` reapplies
+it.
 
 #### Model
 
@@ -221,12 +235,13 @@ bac-nortia predict \
 2. Align samples across all inputs
 3. Filter variants by allele frequency (`--min-af` / `--max-af`)
 4. Cluster and remove correlated features (`--correlation-threshold`)
-5. Split into train / validation / test sets (`--clusters to avoid lineage overlap between subsets`)
+5. Split into train / validation / test sets (see [Splitting](#splitting))
 6. Tune hyperparameters with Optuna (`--n-optuna-trials`, `--cv-folds`)
 7. Refit best model with early stopping on the validation set
-8. Evaluate on all splits; save predictions and confusion matrices
-9. Compute SHAP feature importance (unless `--no-shap`)
-10. Save model and training metadata
+8. Pick the decision threshold on the validation split (`--threshold-strategy`)
+9. Evaluate on all splits; save predictions and confusion matrices
+10. Compute SHAP feature importance (unless `--no-shap`)
+11. Save model and training metadata
 
 ### Outputs
 
@@ -248,6 +263,8 @@ bac-nortia predict \
 *Binary classification metrics:* `accuracy`, `balanced_accuracy`, `f1`, `precision`, `recall`, `mcc`, `auc_roc`
 
 *Continuous regression metrics:* `r2`, `rmse`, `mae`, `pearson_r`, `pearson_p`
+
+For binary tasks a `model` / `decision_threshold` row records the cut-off the reported metrics were computed at.
 
 **`best_params.tsv`** — single-row TSV containing the best hyperparameter values found by Optuna.
 
@@ -310,11 +327,40 @@ representative_feature<TAB>dropped_member_1<TAB>dropped_member_2<TAB>...
   "feature_names": ["gene_A", "gene_B", "..."],
   "min_af": 0.01,
   "max_af": 0.99,
-  "correlation_threshold": 0.95
+  "correlation_threshold": 0.95,
+  "decision_threshold": 0.1758,
+  "threshold_strategy": "val_mcc"
 }
 ```
 
 **`pipeline.log`** — full timestamped log of the run.
+
+## Splitting
+
+Two independent controls shape the train/validation/test split:
+
+- **`--clusters PATH`** — *grouping* by lineage/ST. Samples sharing a cluster stay
+  inside one split, so a model cannot be scored on the lineage it memorised.
+  Opt-in by supplying the file.
+- **`--stratify-split`** — *class balance*, positive against negative. Keeps the
+  phenotype ratio even across the splits. **On by default**, and useful with or
+  without `--clusters`.
+
+They combine freely:
+
+| | `--stratify-split` (default) | `--no-stratify-split` |
+|---|---|---|
+| **with `--clusters`** | grouped *and* balanced (`StratifiedGroupKFold`) | grouped only (`GroupShuffleSplit`) |
+| **no `--clusters`** | balanced only (stratified `train_test_split`) | neither |
+
+Stratification applies to binary targets only; continuous targets ignore the flag.
+
+On a heavily imbalanced target the two interact: when the positives sit in very
+few lineages, grouping alone can hand the test split zero positives, which makes
+MCC undefined and reports 0 for a model that ranks perfectly. Stratifying on top
+of the grouping avoids that wherever the clusters allow it. Where they do not —
+a target with two or three positives in total — bac-nortia falls back to an
+unstratified grouped split and says so in `pipeline.log`.
 
 ## Feature Correlation Mechanism
 
