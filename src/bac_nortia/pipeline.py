@@ -22,6 +22,7 @@ from bac_nortia.preprocessing.splitting import split_data, split_data_grouped, D
 from bac_nortia.models.registry import get_model
 from bac_nortia.models.tuning import tune_model
 from bac_nortia.evaluation.metrics import compute_metrics
+from bac_nortia.evaluation.threshold import select_threshold
 from bac_nortia.evaluation.reports import save_predictions, save_confusion_matrix, save_metrics_summary
 from bac_nortia.interpretation.shap_analysis import compute_shap_values, get_shap_importance, plot_shap_summary
 from bac_nortia.interpretation.cluster_recovery import (
@@ -165,7 +166,7 @@ class NortiaPipeline:
         y = phenotype.values.astype(np.float64)
 
         # --- Step 4: Train/val/test split ---
-        stratify = task_type == "binary"
+        stratify = config.stratify_split and task_type == "binary"
         actual_test_size = 0.0 if self.skip_test_split else config.test_size
         if self.skip_test_split:
             logger.info("Skipping internal test split")
@@ -183,6 +184,7 @@ class NortiaPipeline:
                 test_size=actual_test_size,
                 val_size=config.val_size,
                 seed=config.random_seed,
+                stratify=stratify,
             )
         else:
             idx_split = split_data(
@@ -261,7 +263,17 @@ class NortiaPipeline:
         best_params = study.best_trial.params
         pd.DataFrame([best_params]).to_csv(out_dir / "best_params.tsv", sep="\t", index=False)
 
-        # --- Step 8: Evaluate on all splits ---
+        # --- Step 8: Pick the decision threshold on the validation split ---
+        threshold = float(config.decision_threshold)
+        if task_type == "binary":
+            threshold = select_threshold(
+                split.y_val,
+                best_model.predict_proba(split.X_val),
+                strategy=config.threshold_strategy,
+                fixed=config.decision_threshold,
+            )
+
+        # --- Step 9: Evaluate on all splits ---
         all_metrics = {}
         sample_names = list(phenotype.index)
 
@@ -276,8 +288,11 @@ class NortiaPipeline:
             splits_to_evaluate.append(("test", split.X_test, split.y_test, split.test_idx))
 
         for split_name, X_split, y_split, idx in splits_to_evaluate:
-            y_pred = best_model.predict(X_split)
             y_proba = best_model.predict_proba(X_split)
+            if task_type == "binary" and y_proba is not None:
+                y_pred = (np.asarray(y_proba) >= threshold).astype(int)
+            else:
+                y_pred = best_model.predict(X_split)
 
             metrics = compute_metrics(y_split, y_pred, y_proba, task_type)
             all_metrics[split_name] = metrics
@@ -293,9 +308,12 @@ class NortiaPipeline:
             logger.info("%s metrics: %s", split_name,
                     ", ".join(f"{k}={v:.4f}" for k, v in metrics.items()))
 
+        if task_type == "binary":
+            all_metrics["model"] = {"decision_threshold": threshold}
+
         save_metrics_summary(all_metrics, out_dir / "metrics.tsv")
 
-        # --- Step 9: SHAP analysis ---
+        # --- Step 10: SHAP analysis ---
         if not self.skip_shap:
             logger.info("Computing SHAP values")
             try:
@@ -349,7 +367,7 @@ class NortiaPipeline:
             except Exception as e:
                 logger.warning("SHAP analysis failed: %s", e)
 
-        # --- Step 10: Save model ---
+        # --- Step 11: Save model ---
         if config.save_model:
             # Save training metadata
             training_metadata = {
@@ -360,6 +378,8 @@ class NortiaPipeline:
                 "max_af": config.max_af,
                 "correlation_threshold": config.correlation_threshold,
                 "float_rtab": self.float_rtab,
+                "decision_threshold": threshold,
+                "threshold_strategy": config.threshold_strategy,
             }
             metadata_path = out_dir / "training_metadata.json"
             with open(metadata_path, "w") as f:

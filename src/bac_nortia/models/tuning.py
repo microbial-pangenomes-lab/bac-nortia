@@ -92,7 +92,12 @@ def tune_model(
         return float(np.mean(scores))
 
     optuna.logging.set_verbosity(optuna.logging.WARNING)
-    study = optuna.create_study(direction=direction)
+    # Seed the sampler too, not just the CV splitter and the model: without it
+    # two runs at the same --random-seed pick different hyperparameters.
+    study = optuna.create_study(
+        direction=direction,
+        sampler=optuna.samplers.TPESampler(seed=seed),
+    )
     study.optimize(objective, n_trials=n_trials)
 
     logger.info(f"Best trial: {study.best_trial.value:.4f} with params: {study.best_trial.params}")

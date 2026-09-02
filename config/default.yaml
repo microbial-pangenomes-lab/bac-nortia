@@ -11,6 +11,16 @@ use_gpu_correlation: true
 test_size: 0.2
 val_size: 0.1
 random_seed: 42
+# Balance the phenotype classes across splits (binary targets only).
+# Independent of --clusters, which groups samples by lineage/ST.
+stratify_split: true
+
+# Decision threshold (binary tasks)
+# threshold_strategy:
+#   - "val_mcc": pick the cut-off maximising MCC on the validation split
+#   - "fixed":   always use decision_threshold
+threshold_strategy: "val_mcc"
+decision_threshold: 0.5
 
 # Model selection
 model: xgboost

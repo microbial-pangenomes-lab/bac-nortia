@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from typing import NamedTuple
 
 import numpy as np
-from sklearn.model_selection import train_test_split, GroupShuffleSplit
+from sklearn.model_selection import train_test_split, GroupShuffleSplit, StratifiedGroupKFold
+
+logger = logging.getLogger(__name__)
 
 class DataSplit(NamedTuple):
     X_train: np.ndarray
@@ -18,6 +21,60 @@ class DataSplit(NamedTuple):
     val_idx: np.ndarray
     test_idx: np.ndarray
 
+def _grouped_holdout(
+    y: np.ndarray,
+    groups: np.ndarray,
+    holdout_size: float,
+    seed: int | None,
+    stratify: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Split into (train, holdout) keeping groups intact, balancing y when possible.
+
+    StratifiedGroupKFold folds are roughly 1/n_splits of the data, so n_splits is
+    chosen to reproduce the requested holdout size.
+    """
+    n_splits = max(2, int(round(1.0 / holdout_size)))
+    placeholder = np.zeros((len(y), 1), dtype=np.float32)
+
+    if stratify and len(np.unique(y)) == 2:
+        try:
+            sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
+            folds = list(sgkf.split(placeholder, y, groups=groups))
+        except ValueError as e:
+            logger.warning("Stratified grouped split unavailable (%s); falling back to GroupShuffleSplit", e)
+            folds = []
+
+        # A class smaller than n_splits only warns, so the folds still come back
+        # with some side missing a class entirely. Filter on the result.
+        usable = [
+            (train, holdout) for train, holdout in folds
+            if len(np.unique(y[train])) == 2 and len(np.unique(y[holdout])) == 2
+        ]
+        if usable:
+            prevalence = float(y.mean())
+
+            def rank(fold):
+                held = y[fold[1]]
+                # Prevalence differences under a percentage point are noise; between
+                # two equally representative folds take the one holding more of the
+                # minority class, since a holdout with one positive scores nothing.
+                deviation = round(abs(float(held.mean()) - prevalence), 2)
+                minority = min(int(held.sum()), len(held) - int(held.sum()))
+                return (deviation, -minority)
+
+            return min(usable, key=rank)
+        if folds:
+            minority = int(min(np.bincount(y.astype(int))))
+            logger.warning(
+                "No stratified grouped fold keeps both classes on each side "
+                "(minority class: %d samples, %d groups); falling back to GroupShuffleSplit",
+                minority, len(np.unique(groups)),
+            )
+
+    gss = GroupShuffleSplit(n_splits=1, test_size=holdout_size, random_state=seed)
+    return next(gss.split(placeholder, y, groups=groups))
+
+
 def split_data_grouped(
     X: np.ndarray,
     y: np.ndarray,
@@ -25,6 +82,7 @@ def split_data_grouped(
     test_size: float = 0.2,
     val_size: float = 0.1,
     seed: int | None = None,
+    stratify: bool = True,
 ) -> DataSplit:
     """
     Split data into train/validation/test sets ensuring that samples 
@@ -39,7 +97,6 @@ def split_data_grouped(
     splittable_idx = np.where(~mask_minus)[0]
 
     # 2. Extract splittable data
-    X_split = X[splittable_idx]
     y_split = y[splittable_idx]
     groups_split = groups[splittable_idx]
 
@@ -49,18 +106,19 @@ def split_data_grouped(
         train_val_sub_idx = np.arange(len(splittable_idx))
         test_sub_idx = np.array([], dtype=int)
     else:
-        gss_test = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=seed)
-        train_val_sub_idx, test_sub_idx = next(gss_test.split(X_split, y_split, groups=groups_split))
+        train_val_sub_idx, test_sub_idx = _grouped_holdout(
+            y_split, groups_split, test_size, seed, stratify,
+        )
 
     # 4. Second split: Train vs Val
     val_frac_of_trainval = val_size / (1 - test_size)
-    gss_val = GroupShuffleSplit(n_splits=1, test_size=val_frac_of_trainval, random_state=seed)
-    
-    X_tv = X_split[train_val_sub_idx]
+
     y_tv = y_split[train_val_sub_idx]
     groups_tv = groups_split[train_val_sub_idx]
-    
-    train_sub_idx, val_sub_idx = next(gss_val.split(X_tv, y_tv, groups=groups_tv))
+
+    train_sub_idx, val_sub_idx = _grouped_holdout(
+        y_tv, groups_tv, val_frac_of_trainval, seed, stratify,
+    )
     
     # 5. Map indices back to the original global scale
     # Test and Val only come from splittable data
@@ -70,6 +128,14 @@ def split_data_grouped(
     # Train indices = splittable train indices + forced '-' indices
     train_splittable_idx = splittable_idx[train_val_sub_idx[train_sub_idx]]
     train_idx = np.concatenate([train_splittable_idx, forced_train_idx])
+
+    if stratify and len(np.unique(y)) == 2:
+        logger.info(
+            "Grouped split class balance: train %d/%d positive, val %d/%d, test %d/%d",
+            int(y[train_idx].sum()), len(train_idx),
+            int(y[val_idx].sum()), len(val_idx),
+            int(y[test_idx].sum()), len(test_idx),
+        )
 
     return DataSplit(
         X_train=X[train_idx],

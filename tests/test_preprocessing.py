@@ -10,7 +10,7 @@ from scipy.sparse import csr_matrix
 
 from bac_nortia.preprocessing.filtering import filter_by_af
 from bac_nortia.preprocessing.correlation import CorrelationFilter
-from bac_nortia.preprocessing.splitting import split_data, DataSplit
+from bac_nortia.preprocessing.splitting import split_data, split_data_grouped, DataSplit
 
 
 # ===========================================================================
@@ -224,6 +224,76 @@ class TestSplitData:
         assert ds.X_val.shape[0] == len(ds.y_val)
         assert ds.X_test.shape[0] == len(ds.y_test)
         assert ds.X_train.shape[1] == 10
+
+
+# ===========================================================================
+# preprocessing/splitting  (split_data_grouped)
+# ===========================================================================
+
+
+class TestSplitDataGrouped:
+    def _make(self, n=300, n_groups=30, prevalence=0.2, seed=0):
+        """Imbalanced binary target whose positives span several groups."""
+        rng = np.random.default_rng(seed)
+        X = rng.random((n, 10)).astype(np.float32)
+        groups = np.array([f"g{i % n_groups}" for i in range(n)])
+        y = np.zeros(n)
+        y[rng.choice(n, int(n * prevalence), replace=False)] = 1
+        return X, y, groups
+
+    def test_groups_never_span_splits(self):
+        X, y, groups = self._make()
+        ds = split_data_grouped(X, y, groups, test_size=0.2, val_size=0.1, seed=42)
+        sets = [set(groups[i]) for i in (ds.train_idx, ds.val_idx, ds.test_idx)]
+        assert not sets[0] & sets[1]
+        assert not sets[0] & sets[2]
+        assert not sets[1] & sets[2]
+
+    def test_no_leakage(self):
+        X, y, groups = self._make()
+        ds = split_data_grouped(X, y, groups, test_size=0.2, val_size=0.1, seed=42)
+        assert len(ds.train_idx) + len(ds.val_idx) + len(ds.test_idx) == len(y)
+        assert set(ds.train_idx) | set(ds.val_idx) | set(ds.test_idx) == set(range(len(y)))
+
+    def test_every_split_carries_both_classes(self):
+        X, y, groups = self._make(prevalence=0.1)
+        ds = split_data_grouped(X, y, groups, test_size=0.2, val_size=0.1, seed=42)
+        for split_y in (ds.y_train, ds.y_val, ds.y_test):
+            assert len(np.unique(split_y)) == 2
+
+    def test_split_sizes(self):
+        X, y, groups = self._make()
+        ds = split_data_grouped(X, y, groups, test_size=0.2, val_size=0.1, seed=42)
+        assert len(ds.y_test) == pytest.approx(len(y) * 0.2, abs=len(y) * 0.08)
+        assert len(ds.y_val) == pytest.approx(len(y) * 0.1, abs=len(y) * 0.06)
+
+    def test_minus_group_forced_into_train(self):
+        X, y, groups = self._make()
+        groups[:40] = "-"
+        ds = split_data_grouped(X, y, groups, test_size=0.2, val_size=0.1, seed=42)
+        assert set(range(40)).issubset(set(ds.train_idx))
+
+    def test_too_few_positives_falls_back(self):
+        """Two positives cannot be spread over three splits; fall back, don't raise."""
+        X, y, groups = self._make(prevalence=0.0)
+        y[[5, 200]] = 1
+        ds = split_data_grouped(X, y, groups, test_size=0.2, val_size=0.1, seed=42)
+        assert len(ds.train_idx) + len(ds.val_idx) + len(ds.test_idx) == len(y)
+
+    def test_continuous_target(self):
+        rng = np.random.default_rng(0)
+        X = rng.random((300, 10)).astype(np.float32)
+        groups = np.array([f"g{i % 30}" for i in range(300)])
+        y = rng.standard_normal(300)
+        ds = split_data_grouped(X, y, groups, test_size=0.2, val_size=0.1,
+                                seed=42, stratify=False)
+        assert len(ds.y_train) + len(ds.y_val) + len(ds.y_test) == 300
+
+    def test_skip_test_split(self):
+        X, y, groups = self._make()
+        ds = split_data_grouped(X, y, groups, test_size=0.0, val_size=0.1, seed=42)
+        assert len(ds.y_test) == 0
+        assert len(ds.y_train) + len(ds.y_val) == len(y)
 
 
 # ===========================================================================

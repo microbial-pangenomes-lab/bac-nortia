@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from bac_nortia.evaluation.metrics import compute_metrics
+from bac_nortia.evaluation.threshold import select_threshold
 
 
 # ===========================================================================
@@ -98,3 +99,50 @@ class TestContinuousMetrics:
         m = compute_metrics(y_true, y_pred, y_proba=None, task_type="continuous")
         assert m["rmse"] >= 0.0
         assert m["mae"] >= 0.0
+
+
+# ===========================================================================
+# evaluation/threshold
+# ===========================================================================
+
+
+class TestSelectThreshold:
+    def _separated(self):
+        """Perfect ranking with every probability below 0.5, as seen on serotype_14."""
+        y = np.array([0] * 24 + [1] * 6)
+        proba = np.concatenate([
+            np.linspace(0.0002, 0.0129, 24),
+            np.linspace(0.3387, 0.4268, 6),
+        ])
+        return y, proba
+
+    def test_recovers_perfect_separation(self):
+        y, proba = self._separated()
+        t = select_threshold(y, proba)
+        assert 0.0129 < t < 0.3387
+        assert np.array_equal((proba >= t).astype(int), y)
+
+    def test_fixed_strategy_is_untouched(self):
+        y, proba = self._separated()
+        assert select_threshold(y, proba, strategy="fixed") == 0.5
+        assert select_threshold(y, proba, strategy="fixed", fixed=0.3) == 0.3
+
+    def test_single_class_validation_falls_back(self):
+        proba = np.linspace(0.01, 0.4, 20)
+        assert select_threshold(np.zeros(20), proba) == 0.5
+
+    def test_empty_validation_falls_back(self):
+        assert select_threshold(np.array([]), np.array([])) == 0.5
+
+    def test_no_probabilities_falls_back(self):
+        assert select_threshold(np.array([0, 1]), None) == 0.5
+
+    def test_balanced_case_keeps_half(self):
+        y = np.array([0] * 15 + [1] * 15)
+        proba = np.concatenate([np.linspace(0.05, 0.45, 15), np.linspace(0.55, 0.95, 15)])
+        t = select_threshold(y, proba)
+        assert np.array_equal((proba >= t).astype(int), y)
+
+    def test_unknown_strategy_raises(self):
+        with pytest.raises(ValueError):
+            select_threshold(np.array([0, 1]), np.array([0.1, 0.9]), strategy="nope")

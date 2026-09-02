@@ -72,7 +72,11 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--config", default=None, help="Path to YAML config file")
     train.add_argument("--save-variants", action="store_true", help="Save filtered variants file and load it on subsequent runs skipping the filtering")
     train.add_argument("--clusters", default=None, 
-                       help="Path to clusters file for grouped splitting. Format: TSV with Sample and Cluster columns. Ensures samples from same cluster don't overlap across splits")
+                       help="Path to clusters file for grouped splitting by lineage/ST. Format: TSV with Sample and Cluster columns. Ensures samples from same cluster don't overlap across splits. Independent of --stratify-split")
+    train.add_argument("--stratify-split", default=True, action=_ExplicitBool,
+                       help="Balance the phenotype classes across train/val/test (binary targets only). "
+                            "Independent of --clusters: use both to get a split that is grouped by lineage "
+                            "and balanced by class (default: enabled)")
     train.add_argument("--float-rtab", action="store_true", help="Accepts a variant file with float values")
 
     # Preprocessing overrides
@@ -85,6 +89,11 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--n-optuna-trials", type=int, default=50, action=_Explicit)
     train.add_argument("--cv-folds", type=int, default=5, action=_Explicit)
     train.add_argument("--random-seed", type=int, default=None, action=_Explicit, help="Random seed for reproducibility (default: None, no seed)")
+    train.add_argument("--threshold-strategy", default="val_mcc", choices=["val_mcc", "fixed"], action=_Explicit,
+                       help="Decision threshold for binary tasks: 'val_mcc' tunes it on the validation split, "
+                            "'fixed' uses --decision-threshold")
+    train.add_argument("--decision-threshold", type=float, default=0.5, action=_Explicit,
+                       help="Cut-off used with --threshold-strategy fixed, and whenever tuning is not possible")
 
     # Model hyperparameters (MODEL:KEY=VALUE format, supports multiple values)
     train.add_argument("--model-params", action="append", dest="model_params",
@@ -156,6 +165,9 @@ def parse_args(argv: list[str] | None = None) -> dict:
             ("n_optuna_trials", "n_optuna_trials"),
             ("cv_folds", "cv_folds"),
             ("random_seed", "random_seed"),
+            ("stratify_split", "stratify_split"),
+            ("threshold_strategy", "threshold_strategy"),
+            ("decision_threshold", "decision_threshold"),
             ("output_dir", "output_dir"),
             ("n_jobs", "n_jobs"),
             ("use_gpu", "use_gpu"),
