@@ -24,7 +24,6 @@ class NortiaConfig:
     max_af: float = 0.99
     correlation_threshold: float = 0.95
     correlation_chunk_size: int = 1000
-    use_gpu_correlation: bool = True
 
     # Data splitting
     test_size: float = 0.2
@@ -53,6 +52,9 @@ class NortiaConfig:
 
     # TabPFN specific
     tabpfn_max_features: int = 100
+
+    # TabICL specific
+    tabicl_max_features: int = 500
 
     # SHAP
     shap_max_samples: int = 100

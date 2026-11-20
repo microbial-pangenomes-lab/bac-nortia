@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
 from scipy.sparse import issparse
 from tqdm import tqdm
+
+logger = logging.getLogger(__name__)
 
 
 class CorrelationFilter:
@@ -140,3 +143,52 @@ class CorrelationFilter:
                 parts = line.rstrip("\n").split("\t")
                 filt.clusters[parts[0]] = parts[1:]
         return filt
+
+
+def gpu_available() -> bool:
+    """True if torch can see a CUDA device."""
+    try:
+        import torch
+    except ImportError:
+        return False
+    return torch.cuda.is_available()
+
+
+def fit_correlation_filter(
+    X: np.ndarray | "csr_matrix",
+    feature_names: list[str],
+    threshold: float = 0.95,
+    chunk_size: int = 1000,
+    use_gpu: bool = True,
+    device: str = "cuda",
+) -> CorrelationFilter:
+    """Fit a correlation filter on X, on the GPU when one is available.
+
+    With use_gpu and a CUDA device, GPUCorrelationFilter is used; it keeps the
+    same features and clusters as CorrelationFilter. If there is no device, or
+    the device runs out of memory, the filter is fitted on the CPU.
+
+    Returns:
+        The fitted filter (kept_indices, kept_names and clusters set).
+    """
+    if use_gpu and gpu_available():
+        import torch
+        from bac_nortia.preprocessing.correlation_gpu import GPUCorrelationFilter
+
+        gpu_filter = GPUCorrelationFilter(threshold=threshold, chunk_size=chunk_size, device=device)
+        logger.info("Correlation filtering on the GPU (%s)", gpu_filter.device)
+        try:
+            gpu_filter.fit_transform(X, feature_names)
+            return gpu_filter
+        except torch.cuda.OutOfMemoryError:
+            logger.warning("GPU ran out of memory during correlation filtering; "
+                           "filtering on the CPU instead")
+            del gpu_filter
+            torch.cuda.empty_cache()
+    elif use_gpu:
+        logger.info("No CUDA device found; correlation filtering on the CPU")
+    else:
+        logger.info("Correlation filtering on the CPU")
+    cpu_filter = CorrelationFilter(threshold=threshold, chunk_size=chunk_size)
+    cpu_filter.fit_transform(X, feature_names)
+    return cpu_filter

@@ -5,7 +5,6 @@ min_af: 0.01
 max_af: 0.99
 correlation_threshold: 0.95
 correlation_chunk_size: 1000
-use_gpu_correlation: true
 
 # Data splitting
 test_size: 0.2
@@ -47,6 +46,14 @@ early_stopping_rounds: 50
 
 # TabPFN specific
 tabpfn_max_features: 100
+
+# TabICL specific: features kept (by mutual information) before fitting.
+# Tuned by Optuna within 50-500 unless set in model_hyperparams, e.g.
+# model_hyperparams:
+#   tabicl:
+#     max_features: [100, 1000]
+#     n_estimators: [4, 8, 16]
+tabicl_max_features: 500
 
 # SHAP analysis
 shap_max_samples: 100

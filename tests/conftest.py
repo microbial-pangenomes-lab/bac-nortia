@@ -14,6 +14,7 @@ from scipy.sparse import csr_matrix
 # TabPFN availability flag
 # ---------------------------------------------------------------------------
 HAS_TABPFN = importlib.util.find_spec("tabpfn") is not None
+HAS_TABICL = importlib.util.find_spec("tabicl") is not None
 
 
 # ---------------------------------------------------------------------------

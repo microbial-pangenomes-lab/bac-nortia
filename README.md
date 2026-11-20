@@ -11,6 +11,7 @@ Machine learning framework for bacterial phenotype prediction from microbial gen
 | LightGBM | Fast gradient boosting |
 | TabNet | Deep learning tabular model; **slow on large datasets, needs more testing at scale** |
 | TabPFN | Transformer-based tabular model; **slow on large datasets, needs more testing at scale** |
+| TabICL | Pretrained in-context transformer (TabICLv2); binary and continuous targets; uses the GPU when available; fitted on the `tabicl_max_features` most informative features; **SHAP is slow (KernelExplainer)** |
 
 ## Installation
 
@@ -25,6 +26,9 @@ uv pip install .
 
 # Install with TabPFN support
 uv pip install .[tabpfn]
+
+# Install with TabICL support
+uv pip install .[tabicl]
 ```
 
 ### TabPFN setup
@@ -37,6 +41,19 @@ TabPFN downloads model weights (~400 MB) from HuggingFace Hub on first use. The 
    hf auth login
    ```
    Alternatively, set `HF_TOKEN` to a HuggingFace read token.
+
+### TabICL setup
+
+TabICL (`tabicl>=2.2.0`) downloads the TabICLv2 checkpoint for the task type from HuggingFace Hub
+(`jingang/TabICL`) on first use: `tabicl-classifier-v2-20260212.ckpt` for binary targets and
+`tabicl-regressor-v2-20260212.ckpt` for continuous ones, ~110 MB each. The repository is not gated,
+so no token is needed. Checkpoints are cached under `~/.cache/huggingface/hub`; set `HF_HOME` to use
+another cache, for example one shared by cluster nodes without internet access.
+
+TabICL keeps the whole training set in context, so memory grows with samples x features. Before
+fitting, features are reduced to those with the highest mutual information with the phenotype
+(`tabicl_max_features` in the config, default 500; Optuna tunes it between 50 and 500 unless
+fixed). On a CUDA GPU (`--use-gpu`) it is much faster than on the CPU.
 
 ## Input Types
 
@@ -109,7 +126,7 @@ it.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--model NAME` | `xgboost` | Model to train. Choices: `xgboost`, `catboost`, `lightgbm`, `tabnet`, `tabpfn` |
+| `--model NAME` | `xgboost` | Model to train. Choices: `xgboost`, `catboost`, `lightgbm`, `tabnet`, `tabpfn`, `tabicl` |
 | `--n-optuna-trials INT` | `50` | Number of Optuna hyperparameter tuning trials |
 | `--cv-folds INT` | `5` | Cross-validation folds used during tuning |
 | `--random-seed INT` | — | Random seed for reproducibility (default: no seed) |
@@ -127,8 +144,8 @@ it.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--n-jobs INT` | `8` | Number of parallel jobs |
-| `--use-gpu` / `--no-use-gpu` | off | Enable GPU acceleration where supported (XGBoost, LightGBM, CatBoost) |
+| `--n-jobs INT` | `8` | Number of parallel jobs (also the number of processes reading large uncompressed Rtab/panfeed files) |
+| `--use-gpu` / `--no-use-gpu` | on (`config/default.yaml`) | Use a CUDA GPU where supported: correlation filtering (on the CPU when no GPU is found or it runs out of memory; same features and clusters either way), XGBoost, LightGBM, CatBoost, TabPFN and TabICL |
 
 #### Output
 
@@ -209,6 +226,21 @@ bac-nortia train \
   --output-dir results_custom
 ```
 
+### Train with TabICL
+```bash
+bac-nortia train \
+  --phenotype data.tsv \
+  --variant rtab:gene_presence_absence.Rtab \
+  --model tabicl \
+  --use-gpu \
+  --model-params tabicl:max_features=[100,1000] \
+  --model-params tabicl:n_estimators=8 \
+  --output-dir results_tabicl
+```
+TabICL tunes two hyperparameters: `max_features` (features kept by mutual information, range 50-500
+by default) and `n_estimators` (ensemble size, one of 4, 8, 16, 32 by default; a list in a config
+file's `model_hyperparams` gives the choices). A fixed value skips tuning.
+
 ### Train using all data (no test split), grouped by cluster
 ```bash
 bac-nortia train \
@@ -270,7 +302,7 @@ For binary tasks a `model` / `decision_threshold` row records the cut-off the re
 
 #### Feature importance and SHAP
 
-**`shap_importance.tsv`** — raw per-feature importance computed from the test set (or validation set when `--skip-test-split` is used). SHAP values are computed with `TreeExplainer` for XGBoost, CatBoost, and LightGBM, and with `KernelExplainer` for TabNet and TabPFN.
+**`shap_importance.tsv`** — raw per-feature importance computed from the test set (or validation set when `--skip-test-split` is used). SHAP values are computed with `TreeExplainer` for XGBoost, CatBoost, and LightGBM, and with `KernelExplainer` for TabNet, TabPFN and TabICL.
 
 | Column | Description |
 |--------|-------------|
@@ -382,5 +414,13 @@ uv run pytest tests/ -v
 ```
 
 The TabPFN tests are automatically skipped when `tabpfn` is not installed and enabled when it is, with no test-code changes required.
+
+**TabICL tests** (no token; downloads ~220 MB of checkpoints on first run):
+```bash
+uv pip install -e ".[dev,tabicl]"
+uv run pytest tests/ -v
+bash tests/integration_test.sh
+```
+They are skipped when `tabicl` is not installed. The CI core job installs `[tabicl]`, so they run on every push and pull request; the checkpoints are cached between runs.
 
 The CI `test-tabpfn` job is skipped by default. To trigger it, include `[test-tabpfn]` in the commit message or use the **Run workflow** button on GitHub Actions. The repository must have an `HF_TOKEN` secret set (a HuggingFace read token whose owner has accepted the terms at huggingface.co/Prior-Labs/tabpfn_2_5).

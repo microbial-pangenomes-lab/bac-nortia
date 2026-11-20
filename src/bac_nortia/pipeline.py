@@ -14,10 +14,11 @@ from scipy.sparse import hstack, issparse
 from bac_nortia.config import NortiaConfig
 from bac_nortia.io.phenotype import load_phenotypes
 from bac_nortia.io.rtab_panfeed import load_rtab_panfeed
+from bac_nortia.io.filtered_matrix import read_filtered_matrix
 from bac_nortia.io.vcf import load_vcf
 from bac_nortia.io.burden import load_burden
 from bac_nortia.io.utils import align_samples, subset_matrix_to_samples
-from bac_nortia.preprocessing.correlation import CorrelationFilter
+from bac_nortia.preprocessing.correlation import CorrelationFilter, fit_correlation_filter
 from bac_nortia.preprocessing.splitting import split_data, split_data_grouped, DataSplit
 from bac_nortia.models.registry import get_model
 from bac_nortia.models.tuning import tune_model
@@ -34,9 +35,9 @@ from bac_nortia.interpretation.cluster_recovery import (
 logger = logging.getLogger(__name__)
 
 LOADERS = {
-    "rtab": lambda path, min_af, max_af, float_rtab=False, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af, float_rtab=float_rtab),
+    "rtab": lambda path, min_af, max_af, float_rtab=False, n_jobs=1, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af, float_rtab=float_rtab, n_jobs=n_jobs),
     "vcf": lambda path, min_af, max_af, **kw: load_vcf(path, min_af=min_af, max_af=max_af),
-    "panfeed": lambda path, min_af, max_af, float_rtab=False, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af, float_rtab=float_rtab),
+    "panfeed": lambda path, min_af, max_af, float_rtab=False, n_jobs=1, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af, float_rtab=float_rtab, n_jobs=n_jobs),
     "burden": lambda path, min_af, max_af, regions_path=None, **kw: load_burden(
         path, 
         regions_path=regions_path, 
@@ -99,7 +100,7 @@ class NortiaPipeline:
 
         if loaded_from_cache:
             logger.info("Found existing filtered matrix at %s. Loading and skipping cleanup...", filtered_matrix_path)
-            variants_matrix_filtered = pd.read_csv(filtered_matrix_path, sep="\t", index_col=0, compression="gzip")
+            variants_matrix_filtered = read_filtered_matrix(filtered_matrix_path)
 
             X_dense = variants_matrix_filtered.values
             feature_names = variants_matrix_filtered.columns.tolist()
@@ -126,6 +127,7 @@ class NortiaPipeline:
                     "min_af": config.min_af,
                     "max_af": config.max_af,
                     "float_rtab": self.float_rtab,
+                    "n_jobs": config.n_jobs,
                 }
                 if vtype == "burden":
                     if self.regions_path is None:
@@ -199,11 +201,12 @@ class NortiaPipeline:
         # --- Step 5: Correlation filtering ---
         if not loaded_from_cache:
             logger.info("Correlation filtering (threshold: %.2f)", config.correlation_threshold)
-            corr_filter = CorrelationFilter(
+            corr_filter = fit_correlation_filter(
+                X_sparse[train_idx], feature_names,
                 threshold=config.correlation_threshold,
                 chunk_size=config.correlation_chunk_size,
+                use_gpu=config.use_gpu,
             )
-            corr_filter.fit_transform(X_sparse[train_idx], feature_names)
             X_dense = corr_filter.transform(X_sparse)
             feature_names = corr_filter.kept_names
             logger.info("After correlation filtering: %d features (%d clusters)",
@@ -241,6 +244,8 @@ class NortiaPipeline:
                         "use_gpu": getattr(config, "use_gpu", False)}
         if config.model == "tabpfn":
             model_kwargs["max_features"] = config.tabpfn_max_features
+        elif config.model == "tabicl":
+            model_kwargs["max_features"] = config.tabicl_max_features
 
         logger.info("Tuning %s with %d Optuna trials", config.model, config.n_optuna_trials)
         best_model, study = tune_model(

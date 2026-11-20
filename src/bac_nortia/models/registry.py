@@ -14,6 +14,7 @@ def _register():
     from bac_nortia.models.lightgbm import LightGBMModel
     from bac_nortia.models.tabpfn import TabPFNModel
     from bac_nortia.models.tabnet import TabNetModel
+    from bac_nortia.models.tabicl import TabICLModel
 
     MODEL_REGISTRY.update({
         "xgboost": XGBoostModel,
@@ -21,6 +22,7 @@ def _register():
         "lightgbm": LightGBMModel,
         "tabpfn": TabPFNModel,
         "tabnet": TabNetModel,
+        "tabicl": TabICLModel,
     })
 
 
