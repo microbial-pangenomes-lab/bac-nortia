@@ -25,7 +25,7 @@ def compute_shap_values(
     """Compute SHAP values for the model.
 
     Uses TreeExplainer for tree-based models (XGBoost, CatBoost, LightGBM)
-    and KernelExplainer for others (TabPFN, TabNet).
+    and KernelExplainer for others (TabPFN, TabNet, TabICL).
 
     Args:
         model: Fitted model.
@@ -44,7 +44,7 @@ def compute_shap_values(
         explainer = shap.TreeExplainer(model.model)
         shap_values = explainer.shap_values(X)
     else:
-        # KernelExplainer for TabPFN, TabNet
+        # KernelExplainer for TabPFN, TabNet, TabICL
         background = X
         if X.shape[0] > max_samples:
             idx = np.random.choice(X.shape[0], max_samples, replace=False)

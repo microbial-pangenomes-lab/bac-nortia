@@ -1,4 +1,4 @@
-"""Tests for bac_nortia.models: XGBoost, CatBoost, LightGBM, TabNet, TabPFN, registry."""
+"""Tests for bac_nortia.models: XGBoost, CatBoost, LightGBM, TabNet, TabPFN, TabICL, registry."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from bac_nortia.models.catboost import CatBoostModel
 from bac_nortia.models.lightgbm import LightGBMModel
 from bac_nortia.models.tabnet import TabNetModel
 from bac_nortia.models.registry import get_model
-from conftest import HAS_TABPFN
+from conftest import HAS_TABICL, HAS_TABPFN
 
 
 # ===========================================================================
@@ -293,6 +293,153 @@ class TestTabPFN:
 
 
 # ===========================================================================
+# TabICL: settings and tuning (no tabicl install needed)
+# ===========================================================================
+
+
+class TestTabICLSettings:
+    def _model(self, **kwargs):
+        from bac_nortia.models.tabicl import TabICLModel
+        return TabICLModel(task_type="binary", seed=0, **kwargs)
+
+    def test_rejects_unknown_task(self):
+        from bac_nortia.models.tabicl import TabICLModel
+        with pytest.raises(ValueError, match="binary"):
+            TabICLModel(task_type="multiclass")
+
+    def test_default_search_space(self):
+        import optuna
+        m = self._model()
+        params = m.get_optuna_params(optuna.trial.FixedTrial({"max_features": 120, "n_estimators": 16}))
+        assert params == {"max_features": 120, "n_estimators": 16}
+        m.set_params(**params)
+        assert (m.max_features, m.n_estimators) == (120, 16)
+
+    def test_fixed_values_skip_tuning(self):
+        import optuna
+        m = self._model(hyperparams_config={"max_features": 30, "n_estimators": 4})
+        assert (m.max_features, m.n_estimators) == (30, 4)
+        params = m.get_optuna_params(optuna.trial.FixedTrial({}))
+        assert params == {"max_features": 30, "n_estimators": 4}
+        m.set_params(max_features=999, n_estimators=32)
+        assert (m.max_features, m.n_estimators) == (30, 4)
+
+    def test_range_and_list(self):
+        import optuna
+        m = self._model(hyperparams_config={"max_features": [10, 20], "n_estimators": [2, 4]})
+        params = m.get_optuna_params(optuna.trial.FixedTrial({"max_features": 15, "n_estimators": 2}))
+        assert params == {"max_features": 15, "n_estimators": 2}
+        with pytest.raises(ValueError):
+            m.get_optuna_params(optuna.trial.FixedTrial({"max_features": 15, "n_estimators": 8}))
+
+    def test_device_follows_use_gpu(self):
+        assert self._model(use_gpu=False).device == "cpu"
+        expected = "cuda" if torch.cuda.is_available() else "cpu"
+        assert self._model(use_gpu=True).device == expected
+
+    def test_max_features_from_pipeline_kwarg(self):
+        assert self._model(max_features=77).max_features == 77
+
+
+# ===========================================================================
+# TabICL (conditional – skipped if tabicl not installed)
+# ===========================================================================
+
+
+@pytest.mark.skipif(not HAS_TABICL, reason="tabicl not installed")
+class TestTabICL:
+    def _make_model(self, task_type="binary", **kwargs):
+        from bac_nortia.models.tabicl import TabICLModel
+        kwargs.setdefault("n_jobs", 2)
+        m = TabICLModel(task_type=task_type, seed=42, **kwargs)
+        m.n_estimators = 4
+        return m
+
+    def test_binary_fit_predict(self, binary_small):
+        X, y = binary_small
+        X_tr, y_tr, X_te, y_te = _train_test_split(X, y)
+        m = self._make_model()
+        m.fit(X_tr, y_tr)
+        preds = m.predict(X_te)
+        proba = m.predict_proba(X_te)
+        assert preds.shape == proba.shape == (len(y_te),)
+        assert set(preds.tolist()).issubset({0, 1})
+        assert np.all((proba >= 0.0) & (proba <= 1.0))
+
+    def test_continuous_fit_predict(self, continuous_small):
+        X, y = continuous_small
+        X_tr, y_tr, X_te, y_te = _train_test_split(X, y)
+        m = self._make_model("continuous")
+        m.fit(X_tr, y_tr)
+        preds = m.predict(X_te)
+        assert preds.shape == (len(y_te),)
+        assert np.all(np.isfinite(preds))
+        assert m.predict_proba(X_te) is None
+
+    @pytest.mark.parametrize("task_type,fixture", [("binary", "binary_small"), ("continuous", "continuous_small")])
+    def test_feature_cap(self, task_type, fixture, request):
+        X, y = request.getfixturevalue(fixture)  # 50 x 20
+        m = self._make_model(task_type, max_features=5)
+        m.fit(X, y)
+        assert len(m.selected_features) == 5
+        assert np.all(np.diff(m.selected_features) > 0)
+        assert m.model.n_features_in_ == 5
+        m_all = self._make_model(task_type, max_features=100)
+        m_all.fit(X, y)
+        np.testing.assert_array_equal(m_all.selected_features, np.arange(20))
+
+    def test_sparse_input(self, binary_small):
+        X, y = binary_small
+        X_tr, y_tr, X_te, _ = _train_test_split(X, y)
+        dense = self._make_model()
+        dense.fit(X_tr, y_tr)
+        sparse = self._make_model()
+        sparse.fit(csr_matrix(X_tr), y_tr)
+        np.testing.assert_allclose(sparse.predict_proba(csr_matrix(X_te)), dense.predict_proba(X_te))
+
+    def test_same_seed_same_predictions(self, binary_small):
+        X, y = binary_small
+        X_tr, y_tr, X_te, _ = _train_test_split(X, y)
+        a, b = self._make_model(), self._make_model()
+        a.fit(X_tr, y_tr)
+        b.fit(X_tr, y_tr)
+        np.testing.assert_array_equal(a.predict_proba(X_te), b.predict_proba(X_te))
+
+    @pytest.mark.parametrize("task_type,fixture", [("binary", "binary_small"), ("continuous", "continuous_small")])
+    def test_save_load_roundtrip(self, task_type, fixture, request, tmp_path):
+        from bac_nortia.models.tabicl import TabICLModel
+        X, y = request.getfixturevalue(fixture)
+        X_tr, y_tr, X_te, _ = _train_test_split(X, y)
+        m = self._make_model(task_type, max_features=10, use_gpu=True)
+        m.fit(X_tr, y_tr)
+        m.save(str(tmp_path / "tabicl_model"))
+        assert m.model.device == m.device  # save leaves the fitted model untouched
+        m2 = TabICLModel.load(str(tmp_path / "tabicl_model"))
+        assert m2.task_type == task_type
+        np.testing.assert_array_equal(m2.selected_features, m.selected_features)
+        np.testing.assert_allclose(m2.predict(X_te), m.predict(X_te), rtol=1e-5, atol=1e-6)
+        if task_type == "binary":
+            np.testing.assert_allclose(m2.predict_proba(X_te), m.predict_proba(X_te), rtol=1e-5, atol=1e-6)
+
+    def test_load_through_registry_instance(self, binary_small, tmp_path):
+        # prediction.py calls load() on an instance made by get_model
+        X, y = binary_small
+        m = self._make_model()
+        m.fit(X, y)
+        m.save(str(tmp_path / "model"))
+        loaded = get_model("tabicl", task_type="binary").load(tmp_path / "model")
+        np.testing.assert_allclose(loaded.predict_proba(X), m.predict_proba(X), rtol=1e-5, atol=1e-6)
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+    def test_runs_on_cuda(self, binary_small):
+        X, y = binary_small
+        m = self._make_model(use_gpu=True)
+        m.fit(X, y)
+        assert m.model.device_.type == "cuda"
+        assert m.predict_proba(X).shape == (len(y),)
+
+
+# ===========================================================================
 # Model registry
 # ===========================================================================
 
@@ -318,6 +465,12 @@ class TestRegistry:
         from bac_nortia.models.tabpfn import TabPFNModel
         m = get_model("tabpfn", task_type="binary", seed=0)
         assert isinstance(m, TabPFNModel)
+
+    def test_get_tabicl(self):
+        from bac_nortia.models.tabicl import TabICLModel
+        m = get_model("tabicl", task_type="continuous", seed=0)
+        assert isinstance(m, TabICLModel)
+        assert m.task_type == "continuous"
 
     def test_unknown_name_raises(self):
         with pytest.raises(ValueError, match="(?i)unknown"):

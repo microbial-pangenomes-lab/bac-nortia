@@ -290,3 +290,28 @@ class TestUseGpuConfigPrecedence:
     def test_use_gpu_flag_enables(self, tmp_path):
         config = self._run_and_get_config(self._train_args(tmp_path, "--use-gpu"))
         assert config.use_gpu is True
+
+
+class TestNoUseGpuCorrelationFlag:
+    """Correlation filtering follows --use-gpu; there is no separate flag."""
+
+    _train_args = TestUseGpuConfigPrecedence._train_args
+
+    def test_flag_removed(self, tmp_path, capsys):
+        from bac_nortia.__main__ import main
+        with patch("sys.argv", ["bac-nortia"] + self._train_args(tmp_path, "--use-gpu-correlation")):
+            with pytest.raises(SystemExit):
+                main()
+        assert "unrecognized arguments" in capsys.readouterr().err
+
+
+class TestTabICLModelChoice:
+    """--model tabicl is accepted and reaches the pipeline config."""
+
+    _run_and_get_config = TestUseGpuConfigPrecedence._run_and_get_config
+    _train_args = TestUseGpuConfigPrecedence._train_args
+
+    def test_model_tabicl(self, tmp_path):
+        config = self._run_and_get_config(self._train_args(tmp_path, "--model", "tabicl"))
+        assert config.model == "tabicl"
+        assert config.tabicl_max_features == 500

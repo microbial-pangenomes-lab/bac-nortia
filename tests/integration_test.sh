@@ -275,6 +275,80 @@ else
     echo -e "${YELLOW}Skipping TabPFN test (tabpfn not installed)${NC}"
 fi
 
+if python -c "import tabicl" 2>/dev/null; then
+    run_test "Train with TabICL model" \
+    "train \
+        --phenotype $TEST_DATA_DIR/data.tsv \
+        --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+        --phenotype-column phenotype \
+        --model tabicl \
+        --random-seed 42 \
+        --n-optuna-trials 1 \
+        --cv-folds 2 \
+        --output-dir $TRAIN_OUTPUT_DIR/train_rtab_tabicl \
+        --no-shap"
+
+    check_metadata "model_type=tabicl persisted" \
+        "$TRAIN_OUTPUT_DIR/train_rtab_tabicl/training_metadata.json" '"model_type": "tabicl"'
+
+    check_python "TabICL runs on the GPU when there is one" \
+"import torch
+log = open('$TRAIN_OUTPUT_DIR/train_rtab_tabicl/pipeline.log').read()
+expected = 'TabICL on cuda' if torch.cuda.is_available() else 'TabICL on cpu'
+assert expected in log, expected + ' not in pipeline.log'
+print(expected)"
+
+    run_test "Train a continuous target with TabICL" \
+    "train \
+        --phenotype $TEST_DATA_DIR/data.tsv \
+        --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+        --phenotype-column covariate1 \
+        --model tabicl \
+        --random-seed 42 \
+        --n-optuna-trials 1 \
+        --cv-folds 2 \
+        --output-dir $TRAIN_OUTPUT_DIR/train_rtab_tabicl_continuous \
+        --no-shap"
+
+    check_metadata "TabICL continuous target persisted" \
+        "$TRAIN_OUTPUT_DIR/train_rtab_tabicl_continuous/training_metadata.json" '"task_type": "continuous"'
+
+    run_test "Train with TabICL on the CPU (--no-use-gpu)" \
+    "train \
+        --phenotype $TEST_DATA_DIR/data.tsv \
+        --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+        --phenotype-column phenotype \
+        --model tabicl \
+        --no-use-gpu \
+        --random-seed 42 \
+        --n-optuna-trials 1 \
+        --cv-folds 2 \
+        --output-dir $TRAIN_OUTPUT_DIR/train_rtab_tabicl_cpu \
+        --no-shap"
+
+    check_metadata "--no-use-gpu keeps TabICL on the CPU" \
+        "$TRAIN_OUTPUT_DIR/train_rtab_tabicl_cpu/pipeline.log" 'TabICL on cpu'
+
+    run_test "Predict using a TabICL model" \
+    "predict \
+        --model-path $TRAIN_OUTPUT_DIR/train_rtab_tabicl \
+        --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+        --output $PREDICT_OUTPUT_DIR/predictions_tabicl.tsv"
+
+    check_python "a reloaded TabICL model reproduces the training-run probabilities" \
+"import pandas as pd
+d = '$TRAIN_OUTPUT_DIR/train_rtab_tabicl/predictions_'
+train = pd.concat([pd.read_csv(d + s + '.tsv', sep='\t') for s in ('train', 'val', 'test')])
+pred = pd.read_csv('$PREDICT_OUTPUT_DIR/predictions_tabicl.tsv', sep='\t')
+m = train.merge(pred, on='sample', suffixes=('_train', '_pred'))
+assert len(m) == len(train), 'not every training sample was predicted'
+diff = (m['y_proba_train'] - m['y_proba_pred']).abs().max()
+assert diff < 1e-4, 'reloaded model gives different probabilities'
+print('max difference', float(diff), 'over', len(m), 'samples')"
+else
+    echo -e "${YELLOW}Skipping TabICL tests (tabicl not installed)${NC}"
+fi
+
 run_test "Train with TabNet model" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -566,6 +640,77 @@ if [ -f "$TRAIN_OUTPUT_DIR/train_with_save_variants/filtered_matrix.tsv.gz" ]; t
         --cv-folds 2 \
         --no-shap"
 fi
+
+# --use-gpu filters on the GPU when there is one. Predictions are not compared
+# because --use-gpu also moves the model to the GPU.
+
+run_test "Train on panfeed with --use-gpu" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant panfeed:$TEST_DATA_DIR/hashes_to_patterns.tsv \
+    --phenotype-column phenotype \
+    --use-gpu \
+    --save-variants \
+    --random-seed 42 \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --output-dir $TRAIN_OUTPUT_DIR/train_gpu_correlation \
+    --no-shap"
+
+run_test "Train on panfeed with --no-use-gpu" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant panfeed:$TEST_DATA_DIR/hashes_to_patterns.tsv \
+    --phenotype-column phenotype \
+    --no-use-gpu \
+    --save-variants \
+    --random-seed 42 \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --output-dir $TRAIN_OUTPUT_DIR/train_cpu_correlation \
+    --no-shap"
+
+check_metadata "--no-use-gpu filters on the CPU" \
+    "$TRAIN_OUTPUT_DIR/train_cpu_correlation/pipeline.log" "Correlation filtering on the CPU"
+
+check_python "--use-gpu filters on the GPU when there is one" \
+"import torch
+log = open('$TRAIN_OUTPUT_DIR/train_gpu_correlation/pipeline.log').read()
+expected = 'Correlation filtering on the GPU' if torch.cuda.is_available() else 'No CUDA device found'
+assert expected in log, expected + ' not in pipeline.log'
+print(expected)"
+
+check_python "GPU and CPU correlation filtering keep the same features and clusters" \
+"import gzip
+a = '$TRAIN_OUTPUT_DIR/train_gpu_correlation'
+b = '$TRAIN_OUTPUT_DIR/train_cpu_correlation'
+assert open(a + '/correlation_clusters.tsv').read() == open(b + '/correlation_clusters.tsv').read(), 'clusters differ'
+assert gzip.open(a + '/filtered_matrix.tsv.gz').read() == gzip.open(b + '/filtered_matrix.tsv.gz').read(), 'filtered matrices differ'
+print('identical')"
+
+# Second run on a copy of the CPU run: reads filtered_matrix.tsv.gz instead of filtering
+cp -r "$TRAIN_OUTPUT_DIR/train_cpu_correlation" "$TRAIN_OUTPUT_DIR/train_cached_matrix"
+run_test "Rerun on panfeed reads the cached filtered matrix" \
+"train \
+    --phenotype $TEST_DATA_DIR/data.tsv \
+    --variant panfeed:$TEST_DATA_DIR/hashes_to_patterns.tsv \
+    --phenotype-column phenotype \
+    --no-use-gpu \
+    --save-variants \
+    --random-seed 42 \
+    --n-optuna-trials 1 \
+    --cv-folds 2 \
+    --output-dir $TRAIN_OUTPUT_DIR/train_cached_matrix \
+    --no-shap"
+
+check_metadata "rerun used the cached matrix" \
+    "$TRAIN_OUTPUT_DIR/train_cached_matrix/pipeline.log" "Found existing filtered matrix"
+
+check_python "the cached matrix gives the same model" \
+"a = open('$TRAIN_OUTPUT_DIR/train_cached_matrix/predictions_test.tsv').read()
+b = open('$TRAIN_OUTPUT_DIR/train_cpu_correlation/predictions_test.tsv').read()
+assert a == b, 'predictions differ after reading the cached matrix'
+print('identical')"
 
 echo -e "\n${YELLOW}=== Integration Test Summary ===${NC}"
 echo -e "Total tests: $TOTAL_TESTS"

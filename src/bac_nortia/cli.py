@@ -85,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--correlation-threshold", type=float, default=0.95, action=_Explicit)
 
     # Model overrides
-    train.add_argument("--model", default="xgboost", choices=["xgboost", "catboost", "lightgbm", "tabpfn", "tabnet"], action=_Explicit)
+    train.add_argument("--model", default="xgboost", choices=["xgboost", "catboost", "lightgbm", "tabpfn", "tabnet", "tabicl"], action=_Explicit)
     train.add_argument("--n-optuna-trials", type=int, default=50, action=_Explicit)
     train.add_argument("--cv-folds", type=int, default=5, action=_Explicit)
     train.add_argument("--random-seed", type=int, default=None, action=_Explicit, help="Random seed for reproducibility (default: None, no seed)")
@@ -110,7 +110,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # Resources
     train.add_argument("--n-jobs", type=int, default=8, action=_Explicit, help="Number of parallel jobs (default: 8)")
-    train.add_argument("--use-gpu", default=False, action=_ExplicitBool, help="Use GPU acceleration where supported")
+    train.add_argument("--use-gpu", default=False, action=_ExplicitBool,
+                       help="Use the GPU where supported: correlation filtering (CPU when no CUDA "
+                            "device is found) and the models that support it")
 
     # Output
     train.add_argument("--output-dir", default="results", action=_Explicit)

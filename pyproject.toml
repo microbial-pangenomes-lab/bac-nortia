@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bac-nortia"
-version = "0.1.0"
+version = "0.2.0"
 description = "ML for bacterial phenotype prediction from microbial genetic variants"
 requires-python = ">=3.10"
 dependencies = [
@@ -28,6 +28,7 @@ dependencies = [
 
 [project.optional-dependencies]
 tabpfn = ["tabpfn>=6.0.0"]
+tabicl = ["tabicl>=2.2.0"]
 dev = ["pytest>=7", "pytest-cov>=4"]
 
 [tool.pytest.ini_options]
