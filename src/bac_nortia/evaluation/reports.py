@@ -50,12 +50,7 @@ def save_metrics_summary(
     metrics: dict[str, dict[str, float]],
     path: str | Path,
 ) -> None:
-    """Save consolidated metrics across splits.
-
-    Args:
-        metrics: {split_name: {metric: value, ...}, ...}
-        path: Output TSV path.
-    """
+    """Save `{split: {metric: value}}` as a long-format TSV."""
     rows = []
     for split_name, metric_dict in metrics.items():
         for metric_name, value in metric_dict.items():

@@ -18,22 +18,7 @@ def select_threshold(
     strategy: str = "val_mcc",
     fixed: float = DEFAULT_THRESHOLD,
 ) -> float:
-    """Choose the probability cut-off separating the two classes.
-
-    A model trained on an imbalanced target is well calibrated when it puts the
-    positives well below 0.5, so a fixed cut-off can predict a single class even
-    with perfect ranking. The cut-off is picked on the validation split, never on
-    test.
-
-    Args:
-        y_val: Validation labels.
-        proba_val: Validation probabilities of the positive class.
-        strategy: "val_mcc" to maximise MCC on validation, "fixed" to keep `fixed`.
-        fixed: Cut-off used by the "fixed" strategy and by every fallback.
-
-    Returns:
-        The threshold to apply to predicted probabilities.
-    """
+    """Pick the decision threshold on validation ("val_mcc") or return `fixed`, which is also every fallback."""
     fixed = float(fixed)
 
     if strategy == "fixed":
@@ -57,8 +42,7 @@ def select_threshold(
         )
         return fixed
 
-    # Midpoints between consecutive observed probabilities: any cut-off inside a
-    # gap gives the same predictions, and the midpoint is the most robust of them.
+    # Midpoints of gaps between observed probabilities are the most robust candidates.
     observed = np.unique(proba_val)
     candidates = np.concatenate([
         [fixed], (observed[:-1] + observed[1:]) / 2.0,

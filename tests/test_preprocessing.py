@@ -13,18 +13,13 @@ from bac_nortia.preprocessing.correlation import CorrelationFilter
 from bac_nortia.preprocessing.splitting import split_data, split_data_grouped, DataSplit
 
 
-# ===========================================================================
-# preprocessing/filtering  (filter_by_af)
-# ===========================================================================
-
-
 def _make_sparse(data: np.ndarray) -> csr_matrix:
     return csr_matrix(data.astype(np.float32))
 
 
 class TestFilterByAF:
     def _make_X(self, afs, n=1000) -> tuple[csr_matrix, list[str]]:
-        """Build synthetic sparse matrix where column i has exact allele frequency afs[i]."""
+        """Sparse matrix whose column i has allele frequency afs[i]."""
         cols = []
         for af in afs:
             col = np.zeros(n, dtype=np.float32)
@@ -52,8 +47,25 @@ class TestFilterByAF:
         with pytest.raises(ValueError):
             filter_by_af(X, ["allones"], min_af=0.01, max_af=0.99)
 
+    @pytest.mark.parametrize("dtype", [np.int8, np.float32, np.float64])
+    def test_dense_same_as_sparse(self, dtype, monkeypatch):
+        """Dense input (panfeed) is filtered in column blocks, with the sparse result."""
+        import bac_nortia.preprocessing.filtering as filt_mod
+        rng = np.random.default_rng(0)
+        afs = rng.choice([0.0, 0.005, 0.02, 0.5, 0.995, 1.0], 300)
+        X = (rng.random((200, 300)) < afs).astype(dtype)
+        names = [f"f{i}" for i in range(300)]
+        X_s, n_s = filter_by_af(csr_matrix(X), names, min_af=0.01, max_af=0.99)
+        X_d, n_d = filter_by_af(X, names, min_af=0.01, max_af=0.99)
+        # the loaders' rule: min_af <= sum / n <= max_af and not invariant
+        s = X.astype(np.int64).sum(axis=0)
+        expected = [n for n, c in zip(names, s) if 0.01 <= c / 200 <= 0.99 and 0 < c < 200]
+        assert n_d == n_s == expected
+        assert isinstance(X_d, np.ndarray) and X_d.dtype == dtype
+        np.testing.assert_array_equal(X_d, X_s.toarray())
+
     def test_removes_all_zeros(self):
-        # All-zero column has AF=0 (< min_af) and variance=0 → removed
+        # all-zero column: AF 0 < min_af and invariant, so removed
         X = csr_matrix(np.zeros((50, 1), dtype=np.float32))
         with pytest.raises(ValueError):
             filter_by_af(X, ["allzeros"], min_af=0.01, max_af=0.99)
@@ -82,22 +94,17 @@ class TestFilterByAF:
         assert isinstance(X_f, csr_matrix)
 
 
-# ===========================================================================
-# preprocessing/correlation  (CorrelationFilter)
-# ===========================================================================
-
-
 class TestCorrelationFilter:
     def _make_data(self):
         """20 samples × 5 features; features 0 and 1 are perfectly correlated."""
         rng = np.random.default_rng(7)
         base = rng.standard_normal(20)
         X = np.column_stack([
-            base,                       # f0
-            base,                       # f1  – perfectly correlated with f0
-            rng.standard_normal(20),    # f2  – independent
-            rng.standard_normal(20),    # f3  – independent
-            rng.standard_normal(20),    # f4  – independent
+            base,
+            base,
+            rng.standard_normal(20),
+            rng.standard_normal(20),
+            rng.standard_normal(20),
         ]).astype(np.float32)
         names = ["f0", "f1", "f2", "f3", "f4"]
         return X, names
@@ -106,9 +113,8 @@ class TestCorrelationFilter:
         X, names = self._make_data()
         cf = CorrelationFilter(threshold=0.95)
         X_f, kept = cf.fit_transform(X, names)
-        # f0 and f1 are identical; one must be dropped
         assert not ("f0" in kept and "f1" in kept)
-        assert len(kept) == 4  # 5 features − 1 dropped
+        assert len(kept) == 4
 
     def test_keeps_orthogonal(self):
         rng = np.random.default_rng(8)
@@ -122,9 +128,7 @@ class TestCorrelationFilter:
         X, names = self._make_data()
         cf = CorrelationFilter(threshold=0.95)
         cf.fit_transform(X, names)
-        # One cluster should have been recorded
         assert len(cf.clusters) >= 1
-        # The dropped feature should appear as a member of some cluster
         all_members = [m for members in cf.clusters.values() for m in members]
         assert len(all_members) >= 1
 
@@ -158,18 +162,12 @@ class TestCorrelationFilter:
         names = ["chrom_1_pos_100_A_T", "NC_011750_232302_C_T", "gene_group_1"]
         cf = CorrelationFilter(threshold=0.95)
         _, kept = cf.fit_transform(X, names)
-        # All three are independent — all should be kept
+        # all three are independent
         assert kept == names
-        # TSV roundtrip
         save_path = tmp_path / "clusters_underscores.tsv"
         cf.save(str(save_path))
         cf2 = CorrelationFilter.load(str(save_path))
         assert cf2.clusters == cf.clusters
-
-
-# ===========================================================================
-# preprocessing/splitting  (split_data)
-# ===========================================================================
 
 
 class TestSplitData:
@@ -212,7 +210,6 @@ class TestSplitData:
         X, y = self._make_binary(50)
         ds = split_data(X, y)
         assert isinstance(ds, DataSplit)
-        # Fields accessible by name
         _ = ds.X_train
         _ = ds.y_test
         _ = ds.val_idx
@@ -226,9 +223,13 @@ class TestSplitData:
         assert ds.X_train.shape[1] == 10
 
 
-# ===========================================================================
-# preprocessing/splitting  (split_data_grouped)
-# ===========================================================================
+@pytest.mark.parametrize("test_size", [0.2, 0.0])
+def test_zero_val_size_random(test_size):
+    rng = np.random.default_rng(0)
+    X, y = rng.random((100, 3)), rng.integers(0, 2, 100)
+    ds = split_data(X, y, test_size=test_size, val_size=0.0, seed=42)
+    assert len(ds.val_idx) == 0
+    assert sorted(np.concatenate([ds.train_idx, ds.test_idx])) == list(range(100))
 
 
 class TestSplitDataGrouped:
@@ -289,16 +290,21 @@ class TestSplitDataGrouped:
                                 seed=42, stratify=False)
         assert len(ds.y_train) + len(ds.y_val) + len(ds.y_test) == 300
 
-    def test_skip_test_split(self):
+    def test_zero_test_size(self):
         X, y, groups = self._make()
         ds = split_data_grouped(X, y, groups, test_size=0.0, val_size=0.1, seed=42)
         assert len(ds.y_test) == 0
         assert len(ds.y_train) + len(ds.y_val) == len(y)
 
+    @pytest.mark.parametrize("test_size", [0.2, 0.0])
+    def test_zero_val_size(self, test_size):
+        X, y, groups = self._make()
+        ds = split_data_grouped(X, y, groups, test_size=test_size, val_size=0.0, seed=42)
+        assert len(ds.val_idx) == 0
+        assert sorted(np.concatenate([ds.train_idx, ds.test_idx])) == list(range(len(y)))
 
-# ===========================================================================
-# CorrelationFilter.transform + train-only fitting (bug #4)
-# ===========================================================================
+
+# CorrelationFilter.transform and train-only fitting (bug #4)
 
 
 def _corr_data() -> tuple[np.ndarray, list[str]]:
@@ -339,8 +345,7 @@ def test_fit_on_subset_ignores_unseen_rows():
     _, kept = cf.fit_transform(train, ["f0", "f1"])
     assert set(kept) == {"f0", "f1"}
 
-    # including extra correlated rows (as if test data leaked in) would collapse
-    # them to one feature — which is exactly why the pipeline fits on train only
+    # leaked test rows would collapse them to one feature, hence train-only fitting
     full = np.vstack([train, np.array([[5, 5], [6, 6]], dtype=np.float32)])
     cf_all = CorrelationFilter(threshold=0.9)
     _, kept_all = cf_all.fit_transform(full, ["f0", "f1"])

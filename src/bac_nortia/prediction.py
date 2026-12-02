@@ -1,4 +1,4 @@
-"""Prediction pipeline: load trained model and predict on new data."""
+"""Prediction with a trained model on new data."""
 
 from __future__ import annotations
 
@@ -7,52 +7,43 @@ import logging
 from pathlib import Path
 
 import numpy as np
-from scipy.sparse import hstack, issparse
+from scipy.sparse import issparse
 
 from bac_nortia.io.rtab_panfeed import load_rtab_panfeed
 from bac_nortia.io.vcf import load_vcf
 from bac_nortia.io.burden import load_burden
-from bac_nortia.io.utils import align_samples, subset_matrix_to_samples
-from bac_nortia.preprocessing.filtering import filter_by_af
+from bac_nortia.io.utils import align_samples, stack_columns, subset_matrix_to_samples
 from bac_nortia.preprocessing.correlation import CorrelationFilter
 from bac_nortia.models.registry import get_model
 from bac_nortia.evaluation.reports import save_predictions
 
 logger = logging.getLogger(__name__)
 
+# Prediction loads exactly the training features: no AF filtering on the new cohort.
 LOADERS = {
-    "rtab": lambda path, min_af, max_af, float_rtab=False, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af, float_rtab=float_rtab),
-    "vcf": lambda path, min_af, max_af, **kw: load_vcf(path, min_af=min_af, max_af=max_af),
-    "panfeed": lambda path, min_af, max_af, float_rtab=False, **kw: load_rtab_panfeed(path, min_af=min_af, max_af=max_af, float_rtab=float_rtab),
-    "burden": lambda path, min_af, max_af, regions_path=None, **kw: load_burden(
-        path, 
-        regions_path=regions_path, 
-        min_af=min_af, 
-        max_af=max_af
-    ),
+    "rtab": lambda path, keep, float_rtab=False, n_jobs=1: load_rtab_panfeed(
+        path, float_rtab=float_rtab, n_jobs=n_jobs, keep_features=keep),
+    "panfeed": lambda path, keep, float_rtab=False, n_jobs=1: load_rtab_panfeed(
+        path, float_rtab=float_rtab, n_jobs=n_jobs, keep_features=keep),
+    "vcf": lambda path, keep, **kw: load_vcf(path, keep_features=keep),
 }
 
 
 class PredictionPipeline:
-    """Pipeline for making predictions with a trained model."""
+    """Predict with a trained model."""
 
     def __init__(
         self,
         model_path: str | Path,
         regions_path: str | None = None,
         allow_missing_variants: bool = False,
+        n_jobs: int = 1,
     ):
-        """Initialize prediction pipeline.
-
-        Args:
-            model_path: Path to trained model directory.
-            regions_path: Optional path to regions TSV for burden analysis.
-            allow_missing_variants: If True, warn for missing variants and ignore them.
-                                  If False, crash when variants are missing.
-        """
+        """With allow_missing_variants, missing training variants are zero-filled instead of raising."""
         self.model_path = Path(model_path)
         self.regions_path = regions_path
         self.allow_missing_variants = allow_missing_variants
+        self.n_jobs = n_jobs
         self.training_metadata = None
         self.model = None
         self.correlation_clusters = None
@@ -61,7 +52,6 @@ class PredictionPipeline:
         """Load trained model and training metadata."""
         logger.info("Loading model from %s", self.model_path)
 
-        # Load training metadata
         metadata_path = self.model_path / "training_metadata.json"
         if not metadata_path.exists():
             raise FileNotFoundError(
@@ -76,14 +66,12 @@ class PredictionPipeline:
         logger.info("Task type: %s", self.training_metadata["task_type"])
         logger.info("Training features: %d", len(self.training_metadata["feature_names"]))
 
-        # Load the trained model
         model_class = get_model(
             self.training_metadata["model_type"],
             task_type=self.training_metadata["task_type"],
         )
         self.model = model_class.load(self.model_path / "model")
 
-        # Load correlation clusters if present
         clusters_path = self.model_path / "correlation_clusters.tsv"
         if clusters_path.exists():
             self.correlation_clusters = CorrelationFilter.load(clusters_path)
@@ -93,42 +81,28 @@ class PredictionPipeline:
         self,
         variant_inputs: list[tuple[str, str]],
     ) -> tuple[np.ndarray, list[str]]:
-        """Load and validate variant data.
-
-        Args:
-            variant_inputs: List of (type, path) tuples for variant files.
-
-        Returns:
-            (X, sample_names) where X is the preprocessed feature matrix.
-        """
-        # Load variant files
+        """Load (type, path) variant inputs; returns (preprocessed X, sample names)."""
         matrices = []
         all_feature_names = []
         sample_lists = []
 
-        min_af = self.training_metadata["min_af"]
-        max_af = self.training_metadata["max_af"]
         float_rtab = self.training_metadata.get("float_rtab", False)
+        keep = set(self.training_metadata["feature_names"])
 
         for vtype, vpath in variant_inputs:
             logger.info("Loading variant: %s from %s", vtype, vpath)
             if vtype == "burden":
                 if self.regions_path is None:
                     raise ValueError("Burden variant type requires regions_path")
-                mat, feat_names, samp_names = load_burden(
-                    vpath, self.regions_path, min_af=min_af, max_af=max_af
-                )
+                mat, feat_names, samp_names = load_burden(vpath, self.regions_path, keep_features=keep)
             else:
-                loader = LOADERS[vtype]
-                mat, feat_names, samp_names = loader(
-                    vpath, min_af=min_af, max_af=max_af, float_rtab=float_rtab
-                )
+                mat, feat_names, samp_names = LOADERS[vtype](
+                    vpath, keep, float_rtab=float_rtab, n_jobs=self.n_jobs)
 
             logger.info("  Loaded: %d samples x %d features", mat.shape[0], mat.shape[1])
             matrices.append((mat, feat_names, samp_names))
             sample_lists.append(samp_names)
 
-        # Align samples across all variant files
         common_samples = align_samples(*sample_lists)
         logger.info("Common samples across all inputs: %d", len(common_samples))
 
@@ -140,39 +114,28 @@ class PredictionPipeline:
             mat_aligned = subset_matrix_to_samples(mat, samp_names, common_samples)
             aligned_matrices.append((mat_aligned, feat_names))
 
-        # Horizontal stack if multiple variant files
         if len(aligned_matrices) == 1:
             X_sparse = aligned_matrices[0][0]
             feature_names = aligned_matrices[0][1]
         else:
-            X_sparse = hstack([m for m, _ in aligned_matrices], format="csr")
+            X_sparse = stack_columns([m for m, _ in aligned_matrices])
             feature_names = []
             for _, fn in aligned_matrices:
                 feature_names.extend(fn)
 
         logger.info("Combined matrix: %d samples x %d features", X_sparse.shape[0], X_sparse.shape[1])
 
-        # Validate feature names against training data
         self._validate_features(feature_names)
 
-        # Apply same preprocessing as training
         X_processed = self._preprocess_data(X_sparse, feature_names, common_samples)
 
         return X_processed, common_samples
 
     def _validate_features(self, new_feature_names: list[str]) -> None:
-        """Validate that new data contains all features from training.
-
-        Args:
-            new_feature_names: Feature names from the prediction dataset.
-
-        Raises:
-            ValueError: If required features are missing and allow_missing_variants=False.
-        """
+        """Raise (or warn if allowed) when training features are missing."""
         training_feat_set = set(self.training_metadata["feature_names"])
         new_feat_set = set(new_feature_names)
 
-        # Check for missing features
         missing_features = training_feat_set - new_feat_set
 
         if missing_features:
@@ -197,7 +160,6 @@ class PredictionPipeline:
                     "use the --allow-missing-variants flag."
                 )
 
-        # Warn about extra features (will be ignored)
         extra_features = new_feat_set - training_feat_set
         if extra_features:
             logger.info(
@@ -212,42 +174,17 @@ class PredictionPipeline:
         feature_names: list[str],
         sample_names: list[str],
     ) -> np.ndarray:
-        """Preprocess data to match training preprocessing.
+        """Reorder columns to the training features."""
+        X_filtered = X_sparse
+        feat_to_idx = {name: i for i, name in enumerate(feature_names)}
 
-        Args:
-            X_sparse: Sparse feature matrix.
-            feature_names: Feature names matching columns of X_sparse.
-            sample_names: Sample names.
-
-        Returns:
-            Preprocessed dense matrix ready for prediction.
-        """
-        # Apply AF filtering with training parameters
-        min_af = self.training_metadata["min_af"]
-        max_af = self.training_metadata["max_af"]
-        float_rtab = self.training_metadata.get("float_rtab", False)
-
-        if float_rtab:
-            logger.info("Skipping AF filtering (float_rtab model)")
-            X_filtered, feat_filtered = X_sparse, feature_names
-        else:
-            logger.info("Applying AF filtering (%.3f-%.3f)", min_af, max_af)
-            X_filtered, feat_filtered = filter_by_af(X_sparse, feature_names, min_af, max_af)
-            logger.info("After AF filtering: %d features", len(feat_filtered))
-
-        # Build a map of feature name to column index after AF filtering
-        feat_to_idx = {name: i for i, name in enumerate(feat_filtered)}
-
-        # Get training features in the exact order they were used for training
         training_features = list(self.training_metadata["feature_names"])
         n_training_features = len(training_features)
 
-        # Build the feature matrix with zero-filling for missing features
         n_samples = X_filtered.shape[0]
         X_dense = np.zeros((n_samples, n_training_features), dtype=np.float64)
 
         if self.allow_missing_variants:
-            # Fill in available features, zero-fill missing ones
             missing_features = []
             for i, feat_name in enumerate(training_features):
                 if feat_name in feat_to_idx:
@@ -264,12 +201,10 @@ class PredictionPipeline:
                     len(missing_features),
                 )
         else:
-            # All features should be present - verify and fill
             for i, feat_name in enumerate(training_features):
                 if feat_name not in feat_to_idx:
                     raise ValueError(
-                        f"Feature '{feat_name}' from training not found in prediction data after AF filtering. "
-                        "This should have been caught in validation."
+                        f"Training feature '{feat_name}' not found in prediction data"
                     )
                 if issparse(X_filtered):
                     X_dense[:, i] = np.asarray(X_filtered[:, feat_to_idx[feat_name]].todense()).ravel()
@@ -285,37 +220,27 @@ class PredictionPipeline:
         variant_inputs: list[tuple[str, str]],
         output_path: str | Path,
     ) -> None:
-        """Run prediction pipeline.
-
-        Args:
-            variant_inputs: List of (type, path) tuples for variant files.
-            output_path: Path to save predictions TSV.
-        """
+        """Predict on variant inputs and write a predictions TSV."""
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Load model and metadata
         self.load_model_and_metadata()
 
-        # Load and validate data
         X, sample_names = self.load_and_validate_data(variant_inputs)
 
-        # Make predictions
         logger.info("Making predictions...")
         y_pred = self.model.predict(X)
         y_proba = self.model.predict_proba(X)
 
-        # Models trained before threshold tuning have no stored cut-off and keep
-        # whatever the wrapper's predict() does.
+        # older models have no stored threshold; keep predict() output
         threshold = self.training_metadata.get("decision_threshold")
         if (self.training_metadata["task_type"] == "binary"
                 and y_proba is not None and threshold is not None):
             logger.info("Applying the training decision threshold: %.4f", float(threshold))
             y_pred = (np.asarray(y_proba) >= float(threshold)).astype(int)
 
-        # Save predictions
         save_predictions(
-            y_true=np.zeros_like(y_pred),  # No true labels for prediction
+            y_true=np.zeros_like(y_pred),  # no true labels
             y_pred=y_pred,
             y_proba=y_proba,
             sample_names=sample_names,
@@ -324,7 +249,6 @@ class PredictionPipeline:
 
         logger.info("Predictions saved to %s", output_path)
 
-        # Print summary
         n_samples = len(sample_names)
         if self.training_metadata["task_type"] == "binary":
             n_pos = int(np.sum(y_pred == 1))

@@ -13,20 +13,7 @@ from bac_nortia.preprocessing.correlation import CorrelationFilter
 
 
 class GPUCorrelationFilter(CorrelationFilter):
-    """CorrelationFilter that keeps the standardised kept features on the device.
-
-    Each chunk is compared with all kept features in one matrix product, in the
-    dtype the CPU class uses. Kept features and clusters match the CPU class,
-    except that a pair with |r| within rounding error of the threshold may be
-    decided differently.
-
-    Args:
-        threshold: |r| above which a feature is dropped.
-        chunk_size: features compared with each other per step.
-        device: torch device ("cuda", "cuda:1", or "cpu" for testing).
-        block_cols: kept features per device block; the cache grows one block
-            (n_samples x block_cols) at a time.
-    """
+    """CorrelationFilter with kept features cached on a torch device (int8 input cached raw, 1/8 the memory); matches CPU results up to rounding."""
 
     def __init__(self, threshold: float = 0.95, chunk_size: int = 1000,
                  device: str = "cuda", block_cols: int = 131072):
@@ -36,8 +23,22 @@ class GPUCorrelationFilter(CorrelationFilter):
 
     @staticmethod
     def _standardise(data: np.ndarray) -> np.ndarray:
-        # same expression as CorrelationFilter
+        # Must match CorrelationFilter exactly.
         return (data - data.mean(axis=0)) / (data.std(axis=0) + 1e-10)
+
+    def _block_width(self, n_samples: int, n_features: int) -> int:
+        width = max(1, min(self.block_cols, n_features))
+        # Cap one float64 block at a quarter of free device memory.
+        if self.device.type == "cuda":
+            free, _ = torch.cuda.mem_get_info(self.device)
+            width = max(1, min(width, free // 4 // (8 * max(1, n_samples))))
+        return width
+
+    @staticmethod
+    def _int8_range(X: np.ndarray) -> bool:
+        if not np.issubdtype(X.dtype, np.integer):
+            return False
+        return X.size == 0 or (int(X.min()) >= -128 and int(X.max()) <= 127)
 
     def fit_transform(self, X, feature_names):
         if issparse(X):
@@ -47,20 +48,57 @@ class GPUCorrelationFilter(CorrelationFilter):
         dropped = np.zeros(n_features, dtype=bool)
         clusters = defaultdict(list)
 
-        width = max(1, min(self.block_cols, n_features))
+        raw = self._int8_range(X)
+        # Non-raw dtype is set once the first block is allocated.
+        self.cache_dtype = torch.int8 if raw else None
+        width = self._block_width(n_samples, n_features)
         blocks: list[torch.Tensor] = []
+        # Raw cache only: per-column mean and 1 / (std + 1e-10).
+        n_stats = n_features if raw else 0
+        means = torch.empty(n_stats, dtype=torch.float64, device=self.device)
+        scales = torch.empty(n_stats, dtype=torch.float64, device=self.device)
         kept_global = np.empty(n_features, dtype=np.int64)  # cache column -> feature index
         n_kept = 0
 
         try:
             for chunk_start in tqdm(range(0, n_features, self.chunk_size),
                                     desc="Correlation filtering (GPU)", unit=" chunks"):
-                chunk_end = min(chunk_start + self.chunk_size, n_features)
-                chunk_indices = np.arange(chunk_start, chunk_end)
-                chunk_indices = chunk_indices[~dropped[chunk_indices]]
+                chunk_indices = np.arange(chunk_start, min(chunk_start + self.chunk_size, n_features))
+
+                # 1) Drop features correlated with one kept in an earlier chunk,
+                #    attributed to the first such feature (index order).
+                if n_kept:
+                    new_std = torch.from_numpy(self._standardise(X[:, chunk_indices])).to(self.device)
+                    if raw:
+                        new_sum = new_std.sum(dim=0)
+                    first = torch.full((chunk_indices.size,), -1, dtype=torch.int64, device=self.device)
+                    for bi, blk in enumerate(blocks):
+                        b0 = bi * width
+                        b1 = min(b0 + width, n_kept)
+                        if raw:
+                            # z_b . z_new = scale_b * (x_b . z_new - mean_b * sum(z_new))
+                            prod = blk[:, :b1 - b0].to(torch.float64).T @ new_std
+                            prod -= means[b0:b1, None] * new_sum[None, :]
+                            prod *= scales[b0:b1, None]
+                            mask = (prod / n_samples).abs() > thr
+                            del prod
+                        else:
+                            mask = ((blk[:, :b1 - b0].T @ new_std) / n_samples).abs() > thr
+                        hit = mask.any(dim=0)
+                        pos = mask.to(torch.uint8).argmax(dim=0) + b0
+                        first = torch.where(hit & (first < 0), pos, first)
+                        del mask
+                    del new_std
+                    first = first.cpu().numpy()
+                    for j_local in np.flatnonzero(first >= 0):
+                        j_idx = int(chunk_indices[j_local])
+                        dropped[j_idx] = True
+                        clusters[int(kept_global[first[j_local]])].append(j_idx)
+                    chunk_indices = chunk_indices[first < 0]
                 if chunk_indices.size == 0:
                     continue
 
+                # 2) Greedy within the chunk, survivors only.
                 with np.errstate(divide="ignore", invalid="ignore"):
                     corr = np.corrcoef(X[:, chunk_indices], rowvar=False)
                 corr = np.nan_to_num(np.atleast_2d(corr), nan=0.0)
@@ -77,50 +115,33 @@ class GPUCorrelationFilter(CorrelationFilter):
                         clusters[int(chunk_indices[i])].extend(int(v) for v in chunk_indices[js])
                 dropped[chunk_indices[local_dropped]] = True
                 new_kept = chunk_indices[~local_dropped]
-                if new_kept.size == 0:
-                    continue
 
-                new_std = torch.from_numpy(self._standardise(X[:, new_kept])).to(self.device)
-
-                # the first kept feature (in index order) with |r| > threshold drops it
-                if n_kept:
-                    first = torch.full((new_kept.size,), -1, dtype=torch.int64, device=self.device)
-                    for bi, blk in enumerate(blocks):
-                        b0 = bi * width
-                        b1 = min(b0 + width, n_kept)
-                        mask = ((blk[:, :b1 - b0].T @ new_std) / n_samples).abs() > thr
-                        hit = mask.any(dim=0)
-                        pos = mask.to(torch.uint8).argmax(dim=0) + b0
-                        first = torch.where(hit & (first < 0), pos, first)
-                        del mask
-                    first = first.cpu().numpy()
-                    for j_local in np.flatnonzero(first >= 0):
-                        j_idx = int(new_kept[j_local])
-                        dropped[j_idx] = True
-                        clusters[int(kept_global[first[j_local]])].append(j_idx)
-                    survive = first < 0
-                else:
-                    survive = np.ones(new_kept.size, dtype=bool)
-
-                add = int(survive.sum())
+                # 3) Cache the newly kept features.
+                add = int(new_kept.size)
                 if add:
-                    sel = torch.from_numpy(np.flatnonzero(survive)).to(self.device)
-                    vals = new_std.index_select(1, sel)
-                    kept_global[n_kept:n_kept + add] = new_kept[survive]
+                    if raw:
+                        cols = X[:, new_kept]
+                        vals = torch.from_numpy(cols.astype(np.int8)).to(self.device)
+                        means[n_kept:n_kept + add] = torch.from_numpy(cols.mean(axis=0))
+                        scales[n_kept:n_kept + add] = torch.from_numpy(1.0 / (cols.std(axis=0) + 1e-10))
+                        del cols
+                    else:
+                        vals = torch.from_numpy(self._standardise(X[:, new_kept])).to(self.device)
+                    kept_global[n_kept:n_kept + add] = new_kept
                     pos = 0
                     while pos < add:
                         bi, off = divmod(n_kept, width)
                         if bi == len(blocks):
                             blocks.append(torch.empty((n_samples, width), dtype=vals.dtype,
                                                       device=self.device))
+                            self.cache_dtype = vals.dtype
                         take = min(add - pos, width - off)
                         blocks[bi][:, off:off + take] = vals[:, pos:pos + take]
                         pos += take
                         n_kept += take
                     del vals
-                del new_std
         finally:
-            del blocks
+            del blocks, means, scales
             if self.device.type == "cuda":
                 torch.cuda.empty_cache()
 

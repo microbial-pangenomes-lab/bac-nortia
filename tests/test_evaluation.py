@@ -9,11 +9,6 @@ from bac_nortia.evaluation.metrics import compute_metrics
 from bac_nortia.evaluation.threshold import select_threshold
 
 
-# ===========================================================================
-# Binary classification
-# ===========================================================================
-
-
 class TestBinaryMetrics:
     EXPECTED_KEYS = {"accuracy", "balanced_accuracy", "f1", "precision", "recall", "mcc"}
 
@@ -63,11 +58,6 @@ class TestBinaryMetrics:
         assert m["auc_roc"] == pytest.approx(1.0)
 
 
-# ===========================================================================
-# Continuous regression
-# ===========================================================================
-
-
 class TestContinuousMetrics:
     EXPECTED_KEYS = {"r2", "rmse", "mae", "pearson_r", "pearson_p"}
 
@@ -99,11 +89,6 @@ class TestContinuousMetrics:
         m = compute_metrics(y_true, y_pred, y_proba=None, task_type="continuous")
         assert m["rmse"] >= 0.0
         assert m["mae"] >= 0.0
-
-
-# ===========================================================================
-# evaluation/threshold
-# ===========================================================================
 
 
 class TestSelectThreshold:

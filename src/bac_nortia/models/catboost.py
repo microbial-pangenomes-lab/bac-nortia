@@ -19,11 +19,12 @@ class CatBoostModel(BaseModel):
         super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
         
         use_gpu = kwargs.pop("use_gpu", False)
+        # rounds without improvement on the validation data passed to fit()
+        self.early_stopping_rounds = int(kwargs.pop("early_stopping_rounds", 50))
         device = "GPU" if use_gpu and torch.cuda.is_available() else "CPU"
         
-        if use_gpu and device == "cpu": 
+        if use_gpu and device == "CPU":
             logger.info("GPU not available, falling back to CPU")
-            device = "CPU"
         
         self.n_jobs = n_jobs
         self.params = {
@@ -31,6 +32,7 @@ class CatBoostModel(BaseModel):
             "learning_rate": 0.05,
             "depth": 4,
             "l2_leaf_reg": 3.0,
+            "bootstrap_type": "Bayesian",  # needed for bagging_temperature to have an effect
             "verbose": 0,
             "allow_writing_files": False,
             "thread_count": n_jobs,
@@ -40,6 +42,7 @@ class CatBoostModel(BaseModel):
             self.params["random_seed"] = seed
             
         self.params.update(kwargs)
+        self._apply_fixed_params()
         self.model = None
 
     def _build_model(self):
@@ -65,7 +68,8 @@ class CatBoostModel(BaseModel):
         fit_params = {}
         if X_val is not None and y_val is not None:
             fit_params["eval_set"] = (self._to_dense(X_val), y_val)
-            fit_params["early_stopping_rounds"] = 50
+            # use_best_model is on by default with an eval_set
+            fit_params["early_stopping_rounds"] = self.early_stopping_rounds
         self.model.fit(X_train, y_train, **fit_params)
 
     def predict(self, X):
@@ -78,7 +82,6 @@ class CatBoostModel(BaseModel):
 
     def get_optuna_params(self, trial) -> dict:
         """Return Optuna-suggested hyperparameters, respecting hyperparams_config."""
-        # Default parameter ranges
         default_ranges = {
             "learning_rate": (0.01, 0.3),
             "depth": (3, 8),
@@ -87,18 +90,15 @@ class CatBoostModel(BaseModel):
             "bagging_temperature": (0, 1),
         }
 
-        # Apply user-provided hyperparams config if available
         params = {}
         for param_name, default_range in default_ranges.items():
             config_value = self.hyperparams_config.get(param_name)
 
             if config_value is not None:
-                # Check if it's a fixed value (not a list/tuple)
                 if not isinstance(config_value, (list, tuple)):
-                    # Fixed value - don't tune, use exact value
+                    # fixed value: not tuned
                     params[param_name] = config_value
                 elif len(config_value) == 2 and all(isinstance(x, (int, float)) for x in config_value):
-                    # Range [min, max]
                     min_val, max_val = config_value
                     if param_name in ["depth", "iterations"]:
                         params[param_name] = trial.suggest_int(param_name, int(min_val), int(max_val))
@@ -107,10 +107,8 @@ class CatBoostModel(BaseModel):
                     else:
                         params[param_name] = trial.suggest_float(param_name, min_val, max_val)
                 else:
-                    # Fallback to default config format
                     raise ValueError(f"Invalid config value for {param_name}: {config_value}")
             else:
-                # Use default ranges
                 if param_name in ["depth", "iterations"]:
                     params[param_name] = trial.suggest_int(param_name, default_range[0], default_range[1])
                 elif param_name == "learning_rate":
@@ -121,31 +119,22 @@ class CatBoostModel(BaseModel):
         return params
 
     def set_params(self, **params):
-        """Update model parameters, but skip fixed values from hyperparams_config."""
-        # Don't override fixed parameters from hyperparams_config
-        for key, value in params.items():
-            config_value = self.hyperparams_config.get(key)
-            # Only update if not a fixed value in config
-            if not (config_value is not None and not isinstance(config_value, (list, tuple))):
-                self.params[key] = value
+        self.params.update(params)
 
     def save(self, path):
         path = Path(path)
-        # Save metadata
         metadata = {
             "task_type": self.task_type,
             "params": self.params,
         }
         with open(path.with_suffix(".metadata.json"), "w") as f:
             json.dump(metadata, f, indent=2)
-        # Save model
         self.model.save_model(str(path.with_suffix(".cbm")))
 
     @classmethod
     def load(cls, path):
-        from catboost import CatBoostClassifier
+        from catboost import CatBoostClassifier, CatBoostRegressor
         path = Path(path)
-        # Load metadata
         metadata_path = path.with_suffix(".metadata.json")
         if metadata_path.exists():
             with open(metadata_path) as f:
@@ -153,13 +142,13 @@ class CatBoostModel(BaseModel):
             task_type = metadata.get("task_type", "binary")
             params = metadata.get("params", {})
         else:
-            # Backward compatibility
+            # older saves have no metadata file
             task_type = "binary"
             params = {}
 
         obj = cls(task_type=task_type)
         if params:
             obj.params.update(params)
-        obj.model = CatBoostClassifier()
+        obj.model = CatBoostClassifier() if task_type == "binary" else CatBoostRegressor()
         obj.model.load_model(str(path.with_suffix(".cbm")))
         return obj

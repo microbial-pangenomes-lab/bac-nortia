@@ -24,17 +24,7 @@ def compute_metrics(
     y_proba: np.ndarray | None,
     task_type: str = "binary",
 ) -> dict[str, float]:
-    """Compute evaluation metrics.
-
-    Args:
-        y_true: Ground truth.
-        y_pred: Predictions (class labels or values).
-        y_proba: Predicted probability of positive class (binary only).
-        task_type: "binary" or "continuous".
-
-    Returns:
-        Dict of metric_name → value.
-    """
+    """Compute binary or continuous metrics; `y_proba` (positive class) is used for AUC only."""
     if task_type == "binary":
         metrics = {
             "accuracy": accuracy_score(y_true, y_pred),

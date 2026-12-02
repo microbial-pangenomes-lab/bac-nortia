@@ -1,7 +1,8 @@
-"""Full pipeline orchestrator: ties data loading through evaluation."""
+"""Training pipeline from data loading to evaluation."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -9,15 +10,15 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.sparse import hstack, issparse
+from scipy.sparse import issparse
 
 from bac_nortia.config import NortiaConfig
 from bac_nortia.io.phenotype import load_phenotypes
 from bac_nortia.io.rtab_panfeed import load_rtab_panfeed
-from bac_nortia.io.filtered_matrix import read_filtered_matrix
+from bac_nortia.io.filtered_matrix import read_filtered_matrix, write_filtered_matrix
 from bac_nortia.io.vcf import load_vcf
 from bac_nortia.io.burden import load_burden
-from bac_nortia.io.utils import align_samples, subset_matrix_to_samples
+from bac_nortia.io.utils import align_samples, stack_columns, subset_matrix_to_samples
 from bac_nortia.preprocessing.correlation import CorrelationFilter, fit_correlation_filter
 from bac_nortia.preprocessing.splitting import split_data, split_data_grouped, DataSplit
 from bac_nortia.models.registry import get_model
@@ -47,8 +48,117 @@ LOADERS = {
 }
 
 
+def log_memory(step: str) -> None:
+    """Log current (Linux only) and peak resident memory."""
+    import resource
+    import sys
+
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    peak_gb = peak / (1 << 30) if sys.platform == "darwin" else peak / (1 << 20)  # bytes vs KiB
+    rss = ""
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    rss = f"RSS {int(line.split()[1]) / (1 << 20):.1f} GB, "
+                    break
+    except OSError:
+        pass
+    logger.info("Memory after %s: %speak %.1f GB", step, rss, peak_gb)
+
+
+# Inputs of a saved filtered matrix; a rerun reuses it only if they still match.
+CACHE_SETTINGS_NAME = "filtered_matrix.settings.json"
+CACHE_FORMAT = 1
+
+
+def _file_id(path) -> dict:
+    p = Path(path)
+    try:
+        st = p.stat()
+    except FileNotFoundError:
+        return {"path": str(p.resolve()), "missing": True}
+    return {"path": str(p.resolve()), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+
+def samples_digest(names) -> str:
+    """Digest of a set of sample names (order does not matter)."""
+    h = hashlib.sha256()
+    for name in sorted(str(n) for n in names):
+        h.update(name.encode())
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def _same_setting(current, saved) -> bool:
+    if isinstance(current, dict) and current.get("missing"):
+        # a deleted input can only be checked by path
+        return isinstance(saved, dict) and all(
+            saved.get(k) == v for k, v in current.items() if k != "missing")
+    if isinstance(current, list):
+        return (isinstance(saved, list) and len(current) == len(saved)
+                and all(_same_setting(c, s) for c, s in zip(current, saved)))
+    return current == saved
+
+
+def read_cache_settings(path: Path, inputs: dict) -> dict | None:
+    """Saved cache settings if they match inputs, else None."""
+    try:
+        saved = json.loads(path.read_text())
+    except FileNotFoundError:
+        logger.warning("Found a filtered matrix without %s (written by an earlier version); "
+                       "filtering again", path.name)
+        return None
+    except (OSError, ValueError) as e:
+        logger.warning("Cannot read %s (%s); filtering again", path, e)
+        return None
+    if not isinstance(saved, dict) or saved.get("format") != CACHE_FORMAT:
+        logger.warning("%s has an unknown format; filtering again", path)
+        return None
+
+    current = json.loads(json.dumps(inputs))  # tuples -> lists, as saved
+    old = saved.get("inputs") or {}
+    changed = sorted(k for k in set(current) | set(old)
+                     if not _same_setting(current.get(k), old.get(k)))
+    if changed:
+        logger.warning("The filtered matrix in %s was made with other inputs or settings "
+                       "(changed: %s); filtering again", path.parent, ", ".join(changed))
+        return None
+    gone = [v["path"] for v in [*current.get("variant_inputs", []), current.get("regions")]
+            if isinstance(v, dict) and v.get("missing")]
+    if gone:
+        logger.warning("Input files no longer exist, so the cached filtered matrix is used "
+                       "without checking their contents: %s", ", ".join(gone))
+    return saved
+
+
+def write_cache_settings(path: Path, inputs: dict, samples, train_samples) -> None:
+    path.write_text(json.dumps({
+        "format": CACHE_FORMAT,
+        "inputs": inputs,
+        "samples": [str(s) for s in samples],
+        "train_samples": samples_digest(train_samples),
+    }, indent=1))
+
+
+def save_selected_features(model, feature_names, clusters, path) -> None:
+    """Write the model's selected features with scores and cluster members."""
+    cols = model.explain_columns()
+    scores = model.selection_scores
+    rows = []
+    for i, score in zip(cols, scores):
+        name = feature_names[i]
+        members = clusters.get(name, [])
+        rows.append((name, float(score), len(members), ",".join(members)))
+    df = pd.DataFrame(rows, columns=["feature", "mutual_information", "n_cluster_members", "cluster_members"])
+    df = df.sort_values("mutual_information", ascending=False, kind="stable").reset_index(drop=True)
+    df.insert(0, "rank", df.index + 1)
+    df.to_csv(path, sep="\t", index=False)
+    logger.info("Selected features saved to %s", path)
+
+
 class NortiaPipeline:
-    """Orchestrates the full bac-nortia pipeline."""
+    """End-to-end training pipeline."""
 
     def __init__(
         self,
@@ -58,7 +168,6 @@ class NortiaPipeline:
         skip_shap: bool = False,
         save_variants: bool = False,
         float_rtab: bool = False,
-        skip_test_split: bool = False,
     ):
         self.config = config
         self.regions_path = regions_path
@@ -66,14 +175,125 @@ class NortiaPipeline:
         self.skip_shap = skip_shap
         self.save_variants = save_variants
         self.float_rtab = float_rtab
-        self.skip_test_split = skip_test_split
-        
+
+    def _cache_inputs(self) -> dict:
+        config = self.config
+        uses_regions = any(vtype == "burden" for vtype, _ in config.variant_inputs)
+        return {
+            "variant_inputs": [{"type": vtype, **_file_id(vpath)} for vtype, vpath in config.variant_inputs],
+            "regions": _file_id(self.regions_path) if uses_regions and self.regions_path else None,
+            "phenotype": {**_file_id(config.phenotype_path), "column": config.phenotype_column},
+            "min_af": config.min_af,
+            "max_af": config.max_af,
+            "float_rtab": self.float_rtab,
+            "correlation_threshold": config.correlation_threshold,
+        }
+
+    def _load_variants(self, phenotype: pd.Series):
+        """Load, align and stack variant inputs; returns (X, feature_names, samples)."""
+        config = self.config
+        if self.float_rtab:
+            for vtype, _ in config.variant_inputs:
+                if vtype != "rtab":
+                    raise ValueError(f"--float-rtab is only supported for 'rtab' format. Received: {vtype}")
+
+        matrices = []
+        sample_lists = [list(phenotype.index)]
+
+        for vtype, vpath in config.variant_inputs:
+            logger.info("Loading variant: %s from %s", vtype, vpath)
+            loader = LOADERS[vtype]
+
+            kwargs = {
+                "min_af": config.min_af,
+                "max_af": config.max_af,
+                "float_rtab": self.float_rtab,
+                "n_jobs": config.n_jobs,
+            }
+            if vtype == "burden":
+                if self.regions_path is None:
+                    raise ValueError("Burden variant type requires --regions path")
+                kwargs["regions_path"] = self.regions_path
+
+            mat, feat_names, samp_names = loader(vpath, **kwargs)
+
+            logger.info("  Loaded: %d samples x %d features", mat.shape[0], mat.shape[1])
+            matrices.append((mat, feat_names, samp_names))
+            sample_lists.append(samp_names)
+
+        common_samples = align_samples(*sample_lists)
+        logger.info("Common samples across all inputs: %d", len(common_samples))
+
+        if len(common_samples) == 0:
+            raise ValueError("No common samples found across phenotype and variant files")
+
+        aligned_matrices = []
+        while matrices:
+            # pop to free each input once aligned
+            mat, feat_names, samp_names = matrices.pop(0)
+            mat_aligned = subset_matrix_to_samples(mat, samp_names, common_samples)
+            del mat
+            aligned_matrices.append((mat_aligned, feat_names))
+
+        if len(aligned_matrices) == 1:
+            X_sparse = aligned_matrices[0][0]
+            feature_names = aligned_matrices[0][1]
+        else:
+            X_sparse = stack_columns([m for m, _ in aligned_matrices])
+            feature_names = []
+            for _, fn in aligned_matrices:
+                feature_names.extend(fn)
+        aligned_matrices = None
+
+        logger.info("Combined matrix: %d samples x %d features", X_sparse.shape[0], X_sparse.shape[1])
+        return X_sparse, feature_names, common_samples
+
+    def _split(self, phenotype: pd.Series, stratify: bool, test_size: float):
+        """Split phenotype samples; returns (groups or None, index split)."""
+        config = self.config
+        y = phenotype.values.astype(np.float64)
+        split_placeholder = np.zeros((len(y), 1), dtype=np.float32)
+        if self.clusters_path is None:
+            return None, split_data(
+                split_placeholder, y,
+                test_size=test_size,
+                val_size=config.val_size,
+                stratify=stratify,
+                seed=config.random_seed,
+            )
+        logger.info("Loading clusters from %s", self.clusters_path)
+        clusters_df = pd.read_csv(self.clusters_path, sep="\t", header=None, names=["Sample", "Cluster"],
+                                  dtype=str, keep_default_na=False)
+        cluster_map = dict(zip(clusters_df["Sample"], clusters_df["Cluster"]))
+        n_missing = sum(name not in cluster_map for name in phenotype.index)
+        if n_missing:
+            logger.warning("%d of %d samples not in clusters file, each is its own group",
+                           n_missing, len(phenotype))
+        logger.info("Applying Grouped Split: ensuring clusters do not overlap")
+        # Prefix unmatched samples so they can't collide with a cluster label.
+        groups = np.array([cluster_map.get(name, "sample:" + name) for name in phenotype.index])
+        return groups, split_data_grouped(
+            split_placeholder, y,
+            groups=groups,
+            test_size=test_size,
+            val_size=config.val_size,
+            seed=config.random_seed,
+            stratify=stratify,
+        )
+
     def run(self) -> None:
         config = self.config
+        # Check before any data is loaded.
+        if config.n_optuna_trials < 1:
+            raise ValueError(f"n_optuna_trials must be at least 1, got {config.n_optuna_trials}")
+        if config.cv_folds < 2:
+            raise ValueError(f"cv_folds must be at least 2, got {config.cv_folds}")
+        if config.test_size < 0 or config.val_size < 0 or config.test_size + config.val_size >= 1:
+            raise ValueError(f"test_size and val_size must be >= 0 and sum to less than 1, "
+                             f"got {config.test_size} and {config.val_size}")
         out_dir = Path(config.output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        # Configure logging
         logging.basicConfig(
             level=logging.INFO,
             format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -86,119 +306,60 @@ class NortiaPipeline:
         if self.float_rtab:
             logger.info("rtab variant file is not assumed to be binary (e.g. embeddings).")
 
-        # --- Step 1: Load phenotype ---
         logger.info("Loading phenotype from %s", config.phenotype_path)
         phenotype = load_phenotypes(config.phenotype_path, column=config.phenotype_column)
         unique_vals = phenotype.unique()
         task_type = "binary" if set(unique_vals).issubset({0, 1, 0.0, 1.0}) else "continuous"
         logger.info("Task type: %s (%d samples, %d unique values)", task_type, len(phenotype), len(unique_vals))
 
-        # --- Step 2: Load variant files ---
         dump_dir = out_dir if self.save_variants else Path("temp")
         filtered_matrix_path = dump_dir / "filtered_matrix.tsv.gz"
-        loaded_from_cache = filtered_matrix_path.exists() and self.save_variants
+        settings_path = dump_dir / CACHE_SETTINGS_NAME
+        cache_inputs = self._cache_inputs() if self.save_variants else None
+        stratify = config.stratify_split and task_type == "binary"
+
+        cached = None
+        if self.save_variants and filtered_matrix_path.exists():
+            cached = read_cache_settings(settings_path, cache_inputs)
+        if cached is not None:
+            # filter was fitted on train only, so the split must match before reuse
+            common_samples = cached["samples"]
+            groups, idx_split = self._split(phenotype.loc[common_samples], stratify, config.test_size)
+            train_names = [common_samples[i] for i in idx_split.train_idx]
+            if samples_digest(train_names) != cached["train_samples"]:
+                logger.warning(
+                    "The filtered matrix in %s was filtered on other training samples (%s); "
+                    "filtering again", dump_dir,
+                    "random_seed is not set, so every run splits differently"
+                    if config.random_seed is None else
+                    "random_seed, test/val size, --clusters or --stratify-split changed")
+                cached = None
+        loaded_from_cache = cached is not None
+        variants_matrix_filtered = X_sparse = None
 
         if loaded_from_cache:
             logger.info("Found existing filtered matrix at %s. Loading and skipping cleanup...", filtered_matrix_path)
             variants_matrix_filtered = read_filtered_matrix(filtered_matrix_path)
+            if [str(s) for s in variants_matrix_filtered.index] != common_samples:
+                raise ValueError(f"The samples of {filtered_matrix_path} differ from those in "
+                                 f"{settings_path}; delete both to filter again")
 
             X_dense = variants_matrix_filtered.values
             feature_names = variants_matrix_filtered.columns.tolist()
-            common_samples = variants_matrix_filtered.index.tolist()
 
             corr_filter = CorrelationFilter(threshold=config.correlation_threshold)
             cluster_path = dump_dir / "correlation_clusters.tsv"
             if cluster_path.exists():
                 corr_filter = CorrelationFilter.load(cluster_path)
         else:
-            if self.float_rtab:
-                for vtype, _ in config.variant_inputs:
-                    if vtype != "rtab":
-                        raise ValueError(f"--float-rtab is only supported for 'rtab' format. Received: {vtype}")
-
-            matrices = []
-            sample_lists = [list(phenotype.index)]
-
-            for vtype, vpath in config.variant_inputs:
-                logger.info("Loading variant: %s from %s", vtype, vpath)
-                loader = LOADERS[vtype]
-
-                kwargs = {
-                    "min_af": config.min_af,
-                    "max_af": config.max_af,
-                    "float_rtab": self.float_rtab,
-                    "n_jobs": config.n_jobs,
-                }
-                if vtype == "burden":
-                    if self.regions_path is None:
-                        raise ValueError("Burden variant type requires --regions path")
-                    kwargs["regions_path"] = self.regions_path
-
-                mat, feat_names, samp_names = loader(vpath, **kwargs)
-
-                logger.info("  Loaded: %d samples x %d features", mat.shape[0], mat.shape[1])
-                matrices.append((mat, feat_names, samp_names))
-                sample_lists.append(samp_names)
-
-            # --- Step 3: Align samples ---
-            common_samples = align_samples(*sample_lists)
-            logger.info("Common samples across all inputs: %d", len(common_samples))
-
-            if len(common_samples) == 0:
-                raise ValueError("No common samples found across phenotype and variant files")
-
-            aligned_matrices = []
-            for mat, feat_names, samp_names in matrices:
-                mat_aligned = subset_matrix_to_samples(mat, samp_names, common_samples)
-                aligned_matrices.append((mat_aligned, feat_names))
-
-            # Horizontal stack if multiple variant files
-            if len(aligned_matrices) == 1:
-                X_sparse = aligned_matrices[0][0]
-                feature_names = aligned_matrices[0][1]
-            else:
-                X_sparse = hstack([m for m, _ in aligned_matrices], format="csr")
-                feature_names = []
-                for _, fn in aligned_matrices:
-                    feature_names.extend(fn)
-
-            logger.info("Combined matrix: %d samples x %d features", X_sparse.shape[0], X_sparse.shape[1])
+            X_sparse, feature_names, common_samples = self._load_variants(phenotype)
+            groups, idx_split = self._split(phenotype.loc[common_samples], stratify, config.test_size)
 
         phenotype = phenotype.loc[common_samples]
         y = phenotype.values.astype(np.float64)
-
-        # --- Step 4: Train/val/test split ---
-        stratify = config.stratify_split and task_type == "binary"
-        actual_test_size = 0.0 if self.skip_test_split else config.test_size
-        if self.skip_test_split:
-            logger.info("Skipping internal test split")
-
-        split_placeholder = np.zeros((len(y), 1), dtype=np.float32)
-        if self.clusters_path is not None:
-            logger.info("Loading clusters from %s", self.clusters_path)
-            clusters_df = pd.read_csv(self.clusters_path, sep="\t", header=None, names=["Sample", "Cluster"])
-            cluster_map = dict(zip(clusters_df["Sample"], clusters_df["Cluster"]))
-            logger.info("Applying Grouped Split: ensuring clusters do not overlap")
-            groups = np.array([cluster_map.get(name, name) for name in list(phenotype.index)])
-            idx_split = split_data_grouped(
-                split_placeholder, y,
-                groups=groups,
-                test_size=actual_test_size,
-                val_size=config.val_size,
-                seed=config.random_seed,
-                stratify=stratify,
-            )
-        else:
-            idx_split = split_data(
-                split_placeholder, y,
-                test_size=actual_test_size,
-                val_size=config.val_size,
-                stratify=stratify,
-                seed=config.random_seed,
-            )
+        log_memory("loading")
         train_idx, val_idx, test_idx = idx_split.train_idx, idx_split.val_idx, idx_split.test_idx
 
-        # --- Step 5: Correlation filtering ---
         if not loaded_from_cache:
             logger.info("Correlation filtering (threshold: %.2f)", config.correlation_threshold)
             corr_filter = fit_correlation_filter(
@@ -216,13 +377,13 @@ class NortiaPipeline:
 
             if self.save_variants:
                 dump_dir.mkdir(parents=True, exist_ok=True)
-                variants_matrix_filtered = pd.DataFrame(
-                    X_dense,
-                    index=common_samples,
-                    columns=feature_names,
-                )
-                variants_matrix_filtered.to_csv(filtered_matrix_path, sep="\t", compression="gzip")
+                # settings written last so an interrupted run is never reused
+                settings_path.unlink(missing_ok=True)
+                write_filtered_matrix(X_dense, common_samples, feature_names,
+                                      filtered_matrix_path, n_jobs=config.n_jobs)
                 corr_filter.save(dump_dir / "correlation_clusters.tsv")
+                write_cache_settings(settings_path, cache_inputs, common_samples,
+                                     [common_samples[i] for i in train_idx])
                 logger.info("Filtered matrix saved to %s", filtered_matrix_path)
 
         split = DataSplit(
@@ -238,14 +399,19 @@ class NortiaPipeline:
         )
         logger.info("Split: train=%d, val=%d, test=%d",
                     len(split.y_train), len(split.y_val), len(split.y_test))
+        # free full matrices before tuning; the split holds copies
+        X_dense = X_sparse = variants_matrix_filtered = None
+        log_memory("filtering and splitting")
 
-        # --- Step 7: Optuna tuning + final training ---
         model_kwargs = {"n_jobs": config.n_jobs,
-                        "use_gpu": getattr(config, "use_gpu", False)}
+                        "use_gpu": getattr(config, "use_gpu", False),
+                        "early_stopping_rounds": config.early_stopping_rounds}
         if config.model == "tabpfn":
             model_kwargs["max_features"] = config.tabpfn_max_features
         elif config.model == "tabicl":
             model_kwargs["max_features"] = config.tabicl_max_features
+        if config.model in ("tabpfn", "tabicl"):
+            model_kwargs["discrete_features"] = not self.float_rtab
 
         logger.info("Tuning %s with %d Optuna trials", config.model, config.n_optuna_trials)
         best_model, study = tune_model(
@@ -257,39 +423,50 @@ class NortiaPipeline:
             cv_folds=config.cv_folds,
             seed=config.random_seed,
             hyperparams_config=config.model_hyperparams,
+            groups=None if groups is None else groups[split.train_idx],
+            stratify=stratify,
             **model_kwargs,
         )
+        log_memory("tuning")
 
-        # Refit with early stopping on validation set
-        logger.info("Refitting with validation set for early stopping")
-        best_model.fit(split.X_train, split.y_train, split.X_val, split.y_val)
+        has_val = len(split.y_val) > 0
+        if has_val:
+            logger.info("Fitting the best model with the validation split for early stopping")
+            best_model.fit(split.X_train, split.y_train, split.X_val, split.y_val)
+        else:
+            logger.info("No validation split: fitting without early stopping")
+            best_model.fit(split.X_train, split.y_train)
+        log_memory("the final fit")
 
-        # Save best params
-        best_params = study.best_trial.params
+        fixed = {k: v for k, v in ((config.model_hyperparams or {}).get(config.model) or {}).items()
+                 if not isinstance(v, (list, tuple))}
+        best_params = {**fixed, **study.best_trial.params}
         pd.DataFrame([best_params]).to_csv(out_dir / "best_params.tsv", sep="\t", index=False)
 
-        # --- Step 8: Pick the decision threshold on the validation split ---
+        if best_model.explain_columns() is not None:
+            save_selected_features(best_model, feature_names, corr_filter.clusters,
+                                   out_dir / "selected_features.tsv")
+
         threshold = float(config.decision_threshold)
+        threshold_strategy = config.threshold_strategy
+        if task_type == "binary" and threshold_strategy == "val_mcc" and not has_val:
+            logger.warning("No validation split: using fixed threshold %.4f", threshold)
+            threshold_strategy = "fixed"
         if task_type == "binary":
             threshold = select_threshold(
                 split.y_val,
-                best_model.predict_proba(split.X_val),
-                strategy=config.threshold_strategy,
+                best_model.predict_proba(split.X_val) if has_val else None,
+                strategy=threshold_strategy,
                 fixed=config.decision_threshold,
             )
 
-        # --- Step 9: Evaluate on all splits ---
         all_metrics = {}
         sample_names = list(phenotype.index)
 
-        # Dynamically define splits to evaluate to avoid errors when test set is empty
-        splits_to_evaluate = [
-            ("train", split.X_train, split.y_train, split.train_idx),
-            ("val", split.X_val, split.y_val, split.val_idx)
-        ]
-        
-        # Only process the test split if it was not skipped and has samples
-        if not self.skip_test_split and len(split.y_test) > 0:
+        splits_to_evaluate = [("train", split.X_train, split.y_train, split.train_idx)]
+        if has_val:
+            splits_to_evaluate.append(("val", split.X_val, split.y_val, split.val_idx))
+        if len(split.y_test) > 0:
             splits_to_evaluate.append(("test", split.X_test, split.y_test, split.test_idx))
 
         for split_name, X_split, y_split, idx in splits_to_evaluate:
@@ -317,17 +494,22 @@ class NortiaPipeline:
             all_metrics["model"] = {"decision_threshold": threshold}
 
         save_metrics_summary(all_metrics, out_dir / "metrics.tsv")
+        log_memory("evaluation")
 
-        # --- Step 10: SHAP analysis ---
         if not self.skip_shap:
             logger.info("Computing SHAP values")
             try:
-                # Use validation set for SHAP if test split is skipped or empty
-                shap_data = split.X_test if not self.skip_test_split and len(split.y_test) > 0 else split.X_val
-                
-                shap_values, shap_names = compute_shap_values(
+                # test, else val, else train
+                shap_data = (split.X_test if len(split.y_test) > 0
+                             else split.X_val if has_val else split.X_train)
+
+                shap_values, shap_names, shap_data = compute_shap_values(
                     best_model, shap_data, feature_names,
                     max_samples=config.shap_max_samples,
+                    background=split.X_train,
+                    n_background=config.shap_background_samples,
+                    nsamples=config.shap_nsamples,
+                    seed=config.random_seed,
                 )
 
                 importance = get_shap_importance(shap_values, shap_names)
@@ -339,14 +521,12 @@ class NortiaPipeline:
                     top_n=config.shap_top_n,
                 )
 
-                # Cluster recovery with specified strategy
                 logger.info("Recovering feature importance with cluster handling: %s", config.shap_cluster_handling)
                 importance_with_clusters = recover_cluster_members(
                     importance, corr_filter, top_n=config.shap_top_n,
                     strategy=config.shap_cluster_handling,
                 )
 
-                # Apply importance threshold if configured
                 importance_export = importance_with_clusters
                 if config.shap_importance_threshold is not None:
                     logger.info("Filtering features by SHAP threshold: %.6f", config.shap_importance_threshold)
@@ -355,12 +535,10 @@ class NortiaPipeline:
                     )
                     logger.info("Features above threshold: %d", len(importance_export))
 
-                # Save feature importance with clusters
                 importance_export.to_csv(
                     out_dir / "feature_importance_with_clusters.tsv", sep="\t", index=False,
                 )
 
-                # Save complete important features list if configured
                 if config.export_all_important_features and config.shap_cluster_handling == "expand":
                     importance_export.to_csv(
                         out_dir / "important_features.tsv", sep="\t", index=False,
@@ -371,10 +549,9 @@ class NortiaPipeline:
                 logger.info("SHAP analysis complete")
             except Exception as e:
                 logger.warning("SHAP analysis failed: %s", e)
+            log_memory("SHAP")
 
-        # --- Step 11: Save model ---
         if config.save_model:
-            # Save training metadata
             training_metadata = {
                 "model_type": config.model,
                 "task_type": task_type,
@@ -384,14 +561,14 @@ class NortiaPipeline:
                 "correlation_threshold": config.correlation_threshold,
                 "float_rtab": self.float_rtab,
                 "decision_threshold": threshold,
-                "threshold_strategy": config.threshold_strategy,
+                "threshold_strategy": threshold_strategy,
+                "early_stopping_rounds": config.early_stopping_rounds,
             }
             metadata_path = out_dir / "training_metadata.json"
             with open(metadata_path, "w") as f:
                 json.dump(training_metadata, f, indent=2)
             logger.info("Training metadata saved to %s", metadata_path)
 
-            # Save model
             best_model.save(out_dir / "model")
             logger.info("Model saved to %s", out_dir / "model")
 

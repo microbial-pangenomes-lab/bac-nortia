@@ -12,14 +12,7 @@ class BaseModel(ABC):
     """Abstract base class for all bac-nortia model wrappers."""
 
     def __init__(self, task_type: str = "binary", seed: int | None = None, hyperparams_config: dict | None = None):
-        """Initialize model base.
-
-        Args:
-            task_type: "binary" or "continuous" (regression).
-            seed: Random seed for reproducibility.
-            hyperparams_config: Optional dict with custom hyperparameter ranges or fixed values.
-                           Can contain fixed values (exact values to use) or ranges [min, max] for Optuna.
-        """
+        """task_type is "binary" or "continuous"; hyperparams_config maps names to fixed values or [min, max] Optuna ranges."""
         self.task_type = task_type
         self.seed = seed
         self.hyperparams_config = hyperparams_config or {}
@@ -50,6 +43,12 @@ class BaseModel(ABC):
     def set_params(self, **params) -> None:
         """Set model hyperparameters."""
 
+    def _apply_fixed_params(self) -> None:
+        """Copy fixed (non-range) hyperparams_config values into self.params."""
+        for key, value in self.hyperparams_config.items():
+            if not isinstance(value, (list, tuple)):
+                self.params[key] = value
+
     @abstractmethod
     def save(self, path: str | Path) -> None:
         """Save model to disk."""
@@ -58,6 +57,14 @@ class BaseModel(ABC):
     @abstractmethod
     def load(cls, path: str | Path) -> "BaseModel":
         """Load model from disk."""
+
+    def explain_columns(self) -> np.ndarray | None:
+        """Columns the fitted model uses, if it selects a subset; None means all."""
+        return None
+
+    def predict_for_explain(self, X_selected: np.ndarray) -> np.ndarray:
+        """Probability (binary) or value (continuous) for rows that hold only explain_columns()."""
+        raise NotImplementedError
 
     @property
     def supports_sparse(self) -> bool:

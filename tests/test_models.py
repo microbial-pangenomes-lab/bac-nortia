@@ -1,4 +1,4 @@
-"""Tests for bac_nortia.models: XGBoost, CatBoost, LightGBM, TabNet, TabPFN, TabICL, registry."""
+"""Tests for bac_nortia.models and the model registry."""
 
 from __future__ import annotations
 
@@ -18,22 +18,12 @@ from bac_nortia.models.registry import get_model
 from conftest import HAS_TABICL, HAS_TABPFN
 
 
-# ===========================================================================
-# Helpers
-# ===========================================================================
-
-
 def _train_test_split(X, y, train_frac=0.8, seed=42):
     rng = np.random.default_rng(seed)
     n = len(y)
     idx = rng.permutation(n)
     split = int(n * train_frac)
     return X[idx[:split]], y[idx[:split]], X[idx[split:]], y[idx[split:]]
-
-
-# ===========================================================================
-# Parametrized smoke tests – XGBoost / CatBoost / LightGBM
-# ===========================================================================
 
 
 @pytest.mark.parametrize(
@@ -48,18 +38,13 @@ class TestTreeModels:
         return model_cls(task_type=task_type, seed=42, n_jobs=1)
         
     def test_use_gpu_flag_configuration(self, model_cls, binary_small):
-        """Test whether the use_gpu=True flag correctly configures and trains on GPU."""
-
-        # Fixed the typo: torch.cuda.is_available()
         if torch.cuda.is_available(): 
             
-            # 1. Initialize the model requesting the GPU
             m = model_cls(task_type="binary", seed=42, use_gpu=True)
             
             print(f"\n[DEVICE INFO] {model_cls.__name__} requested with use_gpu=True.")
             print(f"              Generated internal params: {m.params}")
             
-            # 2. Verify that the internal parameters have been configured for the GPU
             params_str = str(m.params).lower()
             has_gpu_param = "gpu" in params_str or "cuda" in params_str
             
@@ -123,7 +108,6 @@ class TestTreeModels:
         X, y = binary_small
         X_tr, y_tr, X_val, y_val = _train_test_split(X, y)
         m = self._make_model(model_cls)
-        # Should not raise
         m.fit(X_tr, y_tr, X_val=X_val, y_val=y_val)
         preds = m.predict(X_val)
         assert preds.shape == (len(y_val),)
@@ -135,11 +119,6 @@ class TestTreeModels:
             assert m.supports_sparse is True
         elif model_cls is CatBoostModel:
             assert m.supports_sparse is False
-
-
-# ===========================================================================
-# TabNet smoke tests
-# ===========================================================================
 
 
 class TestTabNet:
@@ -218,11 +197,6 @@ class TestTabNet:
         np.testing.assert_array_equal(preds_before, preds_after)
 
 
-# ===========================================================================
-# TabPFN (conditional – skipped if tabpfn not installed)
-# ===========================================================================
-
-
 @pytest.mark.skipif(not HAS_TABPFN, reason="tabpfn not installed")
 class TestTabPFN:
     def _make_model(self, **kwargs):
@@ -235,14 +209,14 @@ class TestTabPFN:
         assert m.task_type == "binary"
 
     def test_feature_selection_truncates(self, binary_small):
-        X, y = binary_small  # 50 × 20
+        X, y = binary_small
         m = self._make_model(max_features=5)
         m.fit(X, y)
         assert m.selected_features is not None
         assert len(m.selected_features) == 5
 
     def test_feature_selection_keeps_all(self, binary_small):
-        X, y = binary_small  # 50 × 20
+        X, y = binary_small
         m = self._make_model(max_features=100)
         m.fit(X, y)
         assert m.selected_features is not None
@@ -292,11 +266,6 @@ class TestTabPFN:
         assert preds.shape == (len(y_te),)
 
 
-# ===========================================================================
-# TabICL: settings and tuning (no tabicl install needed)
-# ===========================================================================
-
-
 class TestTabICLSettings:
     def _model(self, **kwargs):
         from bac_nortia.models.tabicl import TabICLModel
@@ -341,9 +310,54 @@ class TestTabICLSettings:
         assert self._model(max_features=77).max_features == 77
 
 
-# ===========================================================================
-# TabICL (conditional – skipped if tabicl not installed)
-# ===========================================================================
+class TestFeatureSelectionInModels:
+    """TabICL and TabPFN select with feature_selection.select_top (no model install needed)."""
+
+    @pytest.fixture
+    def binary_kmers(self):
+        rng = np.random.default_rng(0)
+        X = (rng.random((60, 30)) < 0.3).astype(np.int8)
+        y = X[:, 4] | X[:, 9]
+        return X, y
+
+    @pytest.mark.parametrize("name", ["tabicl", "tabpfn"])
+    @pytest.mark.parametrize("discrete", [True, False])
+    def test_discrete_flag_reaches_selection(self, name, discrete, binary_kmers, monkeypatch):
+        import bac_nortia.models.feature_selection as fs
+        X, y = binary_kmers
+        seen = []
+        real = fs.mutual_info
+
+        def spy(X, y, task_type="binary", discrete=True, seed=None, n_jobs=None):
+            seen.append(discrete)
+            return real(X, y, task_type, discrete, seed, n_jobs)
+
+        monkeypatch.setattr(fs, "mutual_info", spy)
+        m = get_model(name, task_type="binary", seed=0, max_features=5, discrete_features=discrete)
+        Xs = m._select_features(X, y)
+        assert seen == [discrete]
+        assert Xs.shape == (60, 5)
+        assert m.selection_scores.shape == (5,)
+        np.testing.assert_array_equal(m.explain_columns(), m.selected_features)
+
+    def test_selected_are_the_informative_columns(self, binary_kmers):
+        X, y = binary_kmers
+        m = get_model("tabicl", task_type="binary", seed=0, max_features=2)
+        m._select_features(X, y)
+        np.testing.assert_array_equal(m.selected_features, [4, 9])
+
+    def test_default_models_explain_all_columns(self):
+        assert get_model("xgboost").explain_columns() is None
+
+    def test_tabpfn_model_saved_by_0_1_0_loads(self, tmp_path):
+        import pickle
+        from bac_nortia.models.tabpfn import TabPFNModel
+        with open(tmp_path / "model.pkl", "wb") as f:
+            pickle.dump({"model": None, "selected_features": np.arange(3), "max_features": 3}, f)
+        m = TabPFNModel.load(tmp_path / "model")
+        np.testing.assert_array_equal(m.selected_features, np.arange(3))
+        assert m.selection_scores is None
+        assert m.discrete_features is False
 
 
 @pytest.mark.skipif(not HAS_TABICL, reason="tabicl not installed")
@@ -351,6 +365,7 @@ class TestTabICL:
     def _make_model(self, task_type="binary", **kwargs):
         from bac_nortia.models.tabicl import TabICLModel
         kwargs.setdefault("n_jobs", 2)
+        kwargs.setdefault("discrete_features", False)
         m = TabICLModel(task_type=task_type, seed=42, **kwargs)
         m.n_estimators = 4
         return m
@@ -377,8 +392,31 @@ class TestTabICL:
         assert m.predict_proba(X_te) is None
 
     @pytest.mark.parametrize("task_type,fixture", [("binary", "binary_small"), ("continuous", "continuous_small")])
+    def test_chunked_prediction_is_unchanged(self, task_type, fixture, request, monkeypatch):
+        """Large inputs (SHAP) go to tabicl in chunks, with the same predictions."""
+        import bac_nortia.models.tabicl as tabicl_mod
+        X, y = request.getfixturevalue(fixture)
+        m = self._make_model(task_type, max_features=8)
+        m.fit(X[:30], y[:30])
+        X_new = np.vstack([X, X[::-1]])  # 100 rows
+        whole = (m.predict_proba(X_new) if task_type == "binary" else m.predict(X_new),
+                 m.predict_for_explain(X_new[:, m.selected_features]))
+
+        sizes = []
+        real = m.model.predict_proba if task_type == "binary" else m.model.predict
+        name = "predict_proba" if task_type == "binary" else "predict"
+        monkeypatch.setattr(m.model, name, lambda Z: sizes.append(len(Z)) or real(Z))
+        monkeypatch.setattr(tabicl_mod, "PREDICT_CHUNK_ROWS", 7)
+        chunked = (m.predict_proba(X_new) if task_type == "binary" else m.predict(X_new),
+                   m.predict_for_explain(X_new[:, m.selected_features]))
+
+        assert max(sizes) == 7 and sum(sizes) == 200
+        for a, b in zip(whole, chunked):
+            np.testing.assert_allclose(b, a, rtol=1e-5, atol=1e-6)
+
+    @pytest.mark.parametrize("task_type,fixture", [("binary", "binary_small"), ("continuous", "continuous_small")])
     def test_feature_cap(self, task_type, fixture, request):
-        X, y = request.getfixturevalue(fixture)  # 50 x 20
+        X, y = request.getfixturevalue(fixture)
         m = self._make_model(task_type, max_features=5)
         m.fit(X, y)
         assert len(m.selected_features) == 5
@@ -430,6 +468,25 @@ class TestTabICL:
         loaded = get_model("tabicl", task_type="binary").load(tmp_path / "model")
         np.testing.assert_allclose(loaded.predict_proba(X), m.predict_proba(X), rtol=1e-5, atol=1e-6)
 
+    def test_selection_scores_saved(self, binary_small, tmp_path):
+        from bac_nortia.models.tabicl import TabICLModel
+        X, y = binary_small
+        m = self._make_model(max_features=5)
+        m.fit(X, y)
+        m.save(str(tmp_path / "m"))
+        m2 = TabICLModel.load(str(tmp_path / "m"))
+        np.testing.assert_array_equal(m2.selection_scores, m.selection_scores)
+        assert m2.discrete_features is False
+
+    @pytest.mark.parametrize("task_type,fixture", [("binary", "binary_small"), ("continuous", "continuous_small")])
+    def test_predict_for_explain_matches_predict(self, task_type, fixture, request):
+        X, y = request.getfixturevalue(fixture)
+        m = self._make_model(task_type, max_features=6)
+        m.fit(X, y)
+        Xs = X[:, m.explain_columns()]
+        expected = m.predict_proba(X) if task_type == "binary" else m.predict(X)
+        np.testing.assert_allclose(m.predict_for_explain(Xs), expected, rtol=1e-6, atol=1e-6)
+
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
     def test_runs_on_cuda(self, binary_small):
         X, y = binary_small
@@ -437,11 +494,6 @@ class TestTabICL:
         m.fit(X, y)
         assert m.model.device_.type == "cuda"
         assert m.predict_proba(X).shape == (len(y),)
-
-
-# ===========================================================================
-# Model registry
-# ===========================================================================
 
 
 class TestRegistry:

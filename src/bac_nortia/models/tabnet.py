@@ -14,14 +14,13 @@ from bac_nortia.models.base import BaseModel
 
 
 class TabNetModel(BaseModel):
-    # TabNet doesn't support n_jobs parameter
     def __init__(self, task_type: str = "binary", seed: int | None = None, hyperparams_config: dict | None = None, **kwargs):
         super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
         
         self.use_gpu = kwargs.pop("use_gpu", False)
         
-        # TabNet doesn't support n_jobs, filter it out
-        kwargs = {k: v for k, v in kwargs.items() if k != 'n_jobs'}
+        # TabNet takes neither n_jobs nor early_stopping_rounds (it stops after `patience` epochs)
+        kwargs = {k: v for k, v in kwargs.items() if k not in ("n_jobs", "early_stopping_rounds")}
         
         self.params = {
             "n_d": 8,
@@ -34,6 +33,7 @@ class TabNetModel(BaseModel):
         if seed is not None:
             self.params["seed"] = seed
         self.params.update(kwargs)
+        self._apply_fixed_params()
         self.model = None
 
     def _to_dense(self, X):
@@ -94,31 +94,26 @@ class TabNetModel(BaseModel):
 
     def get_optuna_params(self, trial) -> dict:
         """Return Optuna-suggested hyperparameters, respecting hyperparams_config."""
-        # Default parameter ranges (using nested dict for dependent params)
         default_ranges = {
             "n_d": (4, 64),
-            "n_a": None,  # Same as n_d
+            "n_a": None,  # tied to n_d
             "n_steps": (3, 10),
             "gamma": (1.0, 2.0),
             "lambda_sparse": (1e-6, 1e-1),
         }
 
-        # Determine n_d first (either from config or trial)
         n_d_config = self.hyperparams_config.get("n_d")
         if n_d_config is not None:
             if isinstance(n_d_config, (list, tuple)) and len(n_d_config) == 2:
-                # It's a range, need to sample
                 n_d = trial.suggest_int("n_d", int(n_d_config[0]), int(n_d_config[1]))
             else:
-                # Fixed value
                 n_d = n_d_config
         else:
             n_d = trial.suggest_int("n_d", default_ranges["n_d"][0], default_ranges["n_d"][1])
 
-        # Apply user-provided hyperparams config if available
-        params = {"n_d": n_d, "n_a": n_d}  # n_a always equals n_d
+        params = {"n_d": n_d, "n_a": n_d}
 
-        # Only override n_a if explicitly configured
+        # n_a follows n_d unless fixed in config
         n_a_config = self.hyperparams_config.get("n_a")
         if n_a_config is not None and not isinstance(n_a_config, (list, tuple)):
             params["n_a"] = n_a_config
@@ -127,12 +122,10 @@ class TabNetModel(BaseModel):
             config_value = self.hyperparams_config.get(param_name)
 
             if config_value is not None:
-                # Check if it's a fixed value (not a list/tuple)
                 if not isinstance(config_value, (list, tuple)):
-                    # Fixed value - don't tune, use exact value
+                    # fixed value: not tuned
                     params[param_name] = config_value
                 elif len(config_value) == 2 and all(isinstance(x, (int, float)) for x in config_value):
-                    # Range [min, max]
                     min_val, max_val = config_value
                     if param_name == "n_steps":
                         params[param_name] = trial.suggest_int(param_name, int(min_val), int(max_val))
@@ -141,10 +134,8 @@ class TabNetModel(BaseModel):
                     else:
                         params[param_name] = trial.suggest_float(param_name, min_val, max_val)
                 else:
-                    # Fallback to default config format
                     raise ValueError(f"Invalid config value for {param_name}: {config_value}")
             else:
-                # Use default ranges
                 if param_name == "n_steps":
                     params[param_name] = trial.suggest_int(param_name, default_ranges[param_name][0], default_ranges[param_name][1])
                 elif param_name == "lambda_sparse":
@@ -155,31 +146,22 @@ class TabNetModel(BaseModel):
         return params
 
     def set_params(self, **params):
-        """Update model parameters, but skip fixed values from hyperparams_config."""
-        # Don't override fixed parameters from hyperparams_config
-        for key, value in params.items():
-            config_value = self.hyperparams_config.get(key)
-            # Only update if not a fixed value in config
-            if not (config_value is not None and not isinstance(config_value, (list, tuple))):
-                self.params[key] = value
+        self.params.update(params)
 
     def save(self, path):
         path = Path(path)
-        # Save metadata
         metadata = {
             "task_type": self.task_type,
             "params": self.params,
         }
         with open(path.with_suffix(".metadata.json"), "w") as f:
             json.dump(metadata, f, indent=2)
-        # Save model
         self.model.save_model(str(path.with_suffix("")))
 
     @classmethod
     def load(cls, path):
         from pytorch_tabnet.tab_model import TabNetClassifier, TabNetRegressor
         path = Path(path)
-        # Load metadata
         metadata_path = path.with_suffix(".metadata.json")
         if metadata_path.exists():
             with open(metadata_path) as f:
@@ -187,14 +169,13 @@ class TabNetModel(BaseModel):
             task_type = metadata.get("task_type", "binary")
             params = metadata.get("params", {})
         else:
-            # Backward compatibility - try to infer from model
+            # older saves have no metadata file
             task_type = "binary"
             params = {}
 
         obj = cls(task_type=task_type)
         if params:
             obj.params.update(params)
-        # Initialize the appropriate model class
         if task_type == "binary":
             obj.model = TabNetClassifier()
         else:

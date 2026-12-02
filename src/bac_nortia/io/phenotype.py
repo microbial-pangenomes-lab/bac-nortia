@@ -7,19 +7,10 @@ import pandas as pd
 
 
 def load_phenotypes(path: str, column: str | None = None) -> pd.Series:
-    """Load phenotype vector from a TSV file.
-
-    The file must have a first column with strain names (used as index)
-    and one or more numeric phenotype columns.
-
-    Args:
-        path: Path to the phenotype TSV file.
-        column: Name of the phenotype column. If None, uses the last column.
-
-    Returns:
-        pd.Series indexed by strain name with numeric phenotype values.
-    """
-    df = pd.read_csv(path, sep="\t", index_col=0)
+    """Load a numeric phenotype Series (indexed by strain) from a TSV; `column` defaults to the last column."""
+    # Read sample IDs as text so "000001" stays "000001".
+    id_col = pd.read_csv(path, sep="\t", nrows=0).columns[0]
+    df = pd.read_csv(path, sep="\t", index_col=0, dtype={id_col: str})
 
     if df.shape[1] < 1:
         raise ValueError("Phenotype file must contain at least one phenotype column")

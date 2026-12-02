@@ -1,11 +1,4 @@
-"""End-to-end: the fast panfeed reader, the GPU correlation filter and the
-filtered-matrix reader must not change what the pipeline produces.
-
-Each test trains twice on tests/data, once the way 0.1.0 did (line-by-line
-reader, CPU filter, pandas for the cached matrix) and once with the new code,
-and compares the output files byte for byte. Without a CUDA device the GPU
-filter runs through torch on the CPU.
-"""
+"""The fast reader, GPU filter and cached-matrix reader give byte-identical output to 0.1.0."""
 
 from __future__ import annotations
 
@@ -71,11 +64,7 @@ def _old_behaviour(monkeypatch):
 
 
 def _gpu_filter(monkeypatch, used: list, cuda: bool = True):
-    """Make the pipeline filter as with --use-gpu while the model stays on the CPU.
-
-    With cuda=True the GPU filter runs on CUDA if present, else through torch
-    on the CPU; with cuda=False no CUDA device is found.
-    """
+    """Filter as with --use-gpu, model on the CPU; cuda=False hides any CUDA device."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     monkeypatch.setattr(corr_mod, "gpu_available", lambda: cuda)
     real = corr_mod.fit_correlation_filter

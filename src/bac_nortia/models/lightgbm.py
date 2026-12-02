@@ -18,6 +18,8 @@ class LightGBMModel(BaseModel):
         super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
         
         use_gpu = kwargs.pop("use_gpu", False)
+        # rounds without improvement on the validation data passed to fit()
+        self.early_stopping_rounds = int(kwargs.pop("early_stopping_rounds", 50))
         device = "gpu" if use_gpu and torch.cuda.is_available() else "cpu"
 
         if use_gpu and device == "cpu": 
@@ -32,6 +34,7 @@ class LightGBMModel(BaseModel):
             "num_leaves": 31,
             "min_child_samples": 20,
             "subsample": 0.8,
+            "subsample_freq": 1,  # bagging is off (subsample ignored) without this
             "colsample_bytree": 0.8,
             "n_jobs": n_jobs,
             "verbosity": -1,
@@ -41,6 +44,7 @@ class LightGBMModel(BaseModel):
             self.params["random_state"] = seed
 
         self.params.update(kwargs)
+        self._apply_fixed_params()
         self.model = None
 
     def _build_model(self):
@@ -61,7 +65,11 @@ class LightGBMModel(BaseModel):
         fit_params = {}
         if X_val is not None and y_val is not None:
             fit_params["eval_set"] = [(X_val, y_val)]
-            fit_params["callbacks"] = [lgb.log_evaluation(period=0)]
+            # predictions use best_iteration_
+            fit_params["callbacks"] = [
+                lgb.early_stopping(self.early_stopping_rounds, verbose=False),
+                lgb.log_evaluation(period=0),
+            ]
         self.model.fit(X_train, y_train, **fit_params)
 
     def predict(self, X):
@@ -78,7 +86,6 @@ class LightGBMModel(BaseModel):
 
     def get_optuna_params(self, trial) -> dict:
         """Return Optuna-suggested hyperparameters, respecting hyperparams_config."""
-        # Default parameter ranges
         default_ranges = {
             "learning_rate": (0.01, 0.3),
             "num_leaves": (15, 127),
@@ -89,18 +96,15 @@ class LightGBMModel(BaseModel):
             "n_estimators": (50, 500),
         }
 
-        # Apply user-provided hyperparams config if available
         params = {}
         for param_name, default_range in default_ranges.items():
             config_value = self.hyperparams_config.get(param_name)
 
             if config_value is not None:
-                # Check if it's a fixed value (not a list/tuple)
                 if not isinstance(config_value, (list, tuple)):
-                    # Fixed value - don't tune, use exact value
+                    # fixed value: not tuned
                     params[param_name] = config_value
                 elif len(config_value) == 2 and all(isinstance(x, (int, float)) for x in config_value):
-                    # Range [min, max]
                     min_val, max_val = config_value
                     if param_name in ["num_leaves", "max_depth", "min_child_samples", "n_estimators"]:
                         params[param_name] = trial.suggest_int(param_name, int(min_val), int(max_val))
@@ -109,10 +113,8 @@ class LightGBMModel(BaseModel):
                     else:
                         params[param_name] = trial.suggest_float(param_name, min_val, max_val)
                 else:
-                    # Fallback to default config format
                     raise ValueError(f"Invalid config value for {param_name}: {config_value}")
             else:
-                # Use default ranges
                 if param_name in ["num_leaves", "max_depth", "min_child_samples", "n_estimators"]:
                     params[param_name] = trial.suggest_int(param_name, default_range[0], default_range[1])
                 elif param_name == "learning_rate":
@@ -123,13 +125,7 @@ class LightGBMModel(BaseModel):
         return params
 
     def set_params(self, **params):
-        """Update model parameters, but skip fixed values from hyperparams_config."""
-        # Don't override fixed parameters from hyperparams_config
-        for key, value in params.items():
-            config_value = self.hyperparams_config.get(key)
-            # Only update if not a fixed value in config
-            if not (config_value is not None and not isinstance(config_value, (list, tuple))):
-                self.params[key] = value
+        self.params.update(params)
 
     def save(self, path):
         path = Path(path)

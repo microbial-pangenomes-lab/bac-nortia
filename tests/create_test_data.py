@@ -34,19 +34,16 @@ N_SAMPLES, N_GENES, N_UNITIGS, N_VCF, N_PANFEED = 50, 1000, 2000, 500, 3000
 if (SRC / "data.tsv").exists():
     DST.mkdir(exist_ok=True)
 
-    # 1. Phenotype TSV — first N_SAMPLES rows
     df = pd.read_csv(SRC / "data.tsv", sep="\t")
     samples = df.iloc[:N_SAMPLES, 0].tolist()
     df.iloc[:N_SAMPLES].to_csv(DST / "data.tsv", sep="\t", index=False)
 
-    # 2. Rtab (gene presence/absence) — first N_GENES rows, subset columns
     rtab = pd.read_csv(SRC / "gene_presence_absence.Rtab", sep="\t", index_col=0)
     cols = [c for c in samples if c in rtab.columns]
     rtab.loc[rtab.index[:N_GENES], cols].to_csv(
         DST / "gene_presence_absence.Rtab", sep="\t"
     )
 
-    # 3. Unitigs gzipped Rtab — first N_UNITIGS rows, subset columns
     with gzip.open(SRC / "unitigs.unique_rows.Rtab.gz", "rt") as f:
         header = f.readline().strip().split("\t")
         si = [i for i, s in enumerate(header[1:]) if s in samples]
@@ -60,7 +57,7 @@ if (SRC / "data.tsv").exists():
         for row in rows:
             f.write("\t".join(row) + "\n")
 
-    # 4 & 5. VCF files via bcftools + bgzip (preserves bgzip format for pysam)
+    # bcftools + bgzip keep the BGZF format that pysam needs
     def subset_vcf(src_name, dst_name, n_variants=None):
         sample_str = ",".join(samples)
         result = subprocess.run(
@@ -81,10 +78,8 @@ if (SRC / "data.tsv").exists():
     subset_vcf("common.vcf.gz", "common.vcf.gz", n_variants=N_VCF)
     subset_vcf("rare.vcf.gz", "rare.vcf.gz")
 
-    # 6. regions.tsv — copy as-is (already small)
     shutil.copy(SRC / "regions.tsv", DST / "regions.tsv")
 
-    # 7. Panfeed TSV — first N_PANFEED rows, subset columns
     with open(SRC / "hashes_to_patterns.tsv") as f:
         header = f.readline().strip().split("\t")
         si = [i for i, s in enumerate(header[1:]) if s in samples]
