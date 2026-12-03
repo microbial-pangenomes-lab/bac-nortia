@@ -111,6 +111,15 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--shap-importance-threshold", type=float, default=None, action=_Explicit,
                      help="Minimum SHAP importance threshold for feature filtering (default: no threshold)")
 
+    train.add_argument("--panfeed-kmers", default=None,
+                       help="panfeed kmers_to_hashes.tsv, for readable SHAP labels (panfeed input only)")
+    train.add_argument("--panaroo-csv", default=None,
+                       help="panaroo gene_presence_absence.csv given to panfeed; gene names for the labels")
+    train.add_argument("--gff-list", default=None,
+                       help="File with one per-sample GFF (with ##FASTA) per line; names the variant behind each k-mer")
+    train.add_argument("--reference-strain", nargs="+", default=None, dest="reference_strains",
+                       help="Sample(s) giving the reference allele, in priority order (default: most common allele)")
+
     train.add_argument("--n-jobs", type=int, default=8, action=_Explicit, help="Number of parallel jobs (default: 8)")
     train.add_argument("--use-gpu", default=True, action=_ExplicitBool,
                        help="Use the GPU for correlation filtering and models (default: on; "
@@ -188,6 +197,8 @@ def parse_args(argv: list[str] | None = None) -> dict:
         overrides["config_path"] = args.config
         overrides["save_variants"] = args.save_variants
         overrides["float_rtab"] = args.float_rtab
+        for key in ("panfeed_kmers", "panaroo_csv", "gff_list", "reference_strains"):
+            overrides[key] = getattr(args, key)
 
         if args.model_params:
             model_hyperparams = {}

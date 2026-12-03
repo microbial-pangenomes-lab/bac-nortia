@@ -102,6 +102,9 @@ Settings come from `config/default.yaml`, an optional `--config file.yaml`, and 
 | `--shap-cluster-handling` | `expand` | `expand`: dropped cluster members inherit their representative's SHAP value. `representative`: report kept features only |
 | `--shap-importance-threshold FLOAT` | — | Leave out features below this SHAP importance |
 | `--no-shap` | off | Skip SHAP |
+| `--panfeed-kmers PATH` / `--panaroo-csv PATH` | — | Readable SHAP labels for `panfeed` inputs, see [SHAP labels](#readable-shap-labels) |
+| `--gff-list PATH` | — | Per-sample GFFs, to name the variant behind each k-mer |
+| `--reference-strain NAME [...]` | most common allele | Sample(s) giving the reference allele for variant names |
 | `--save-variants` | off | Save the filtered matrix and reuse it in later runs, see [Filtered matrix](#filtered-matrix---save-variants) |
 | `--n-jobs INT` | `8` | Parallel jobs, also used to read large Rtab/panfeed files |
 | `--use-gpu` / `--no-use-gpu` | on | Use a CUDA GPU for correlation filtering, XGBoost, LightGBM, CatBoost, TabPFN and TabICL. Falls back to the CPU when there is no GPU or it runs out of memory; the result is the same |
@@ -183,8 +186,9 @@ The threshold used is saved in `metrics.tsv` and `training_metadata.json`, and `
 | `confusion_matrix_{split}.png` | Binary only, one per non-empty split |
 | `metrics.tsv` | Long format: `split`, `metric`, `value`. Binary: accuracy, balanced_accuracy, f1, precision, recall, mcc, auc_roc, plus a `model` / `decision_threshold` row. Continuous: r2, rmse, mae, pearson_r, pearson_p |
 | `best_params.tsv` | The hyperparameters used, including fixed ones |
-| `shap_importance.tsv` | `feature`, `mean_abs_shap`, `rank` |
-| `shap_summary.png` | Beeswarm plot of the top `shap_top_n` features (default 20) |
+| `shap_importance.tsv` | One row per feature: `feature`, `mean_abs_shap`, `rank`; with labels also `label`, `group` and the traceback details, see [SHAP labels](#readable-shap-labels) |
+| `shap_summary.png` | Beeswarm plot of the top `shap_top_n` features (default 20); written only without labels, otherwise replaced by `shap_summary_aggregated.png` |
+| `shap_summary_aggregated.png`, `shap_importance_aggregated.tsv` | SHAP summed per variant, else per gene; one row per group. See [SHAP labels](#readable-shap-labels) |
 | `feature_importance_with_clusters.tsv` | Top features with their correlation clusters (columns below) |
 | `important_features.tsv` | Same as above, written in `expand` mode when `export_all_important_features` is true (both defaults). **The main list of relevant features**, including correlated variants |
 | `selected_features.tsv` | TabPFN/TabICL only: `rank`, `feature`, `mutual_information` (nats), `n_cluster_members`, `cluster_members` |
@@ -198,6 +202,37 @@ The threshold used is saved in `metrics.tsv` and `training_metadata.json`, and `
 - `expand` mode: `feature`, `shap_value` (inherited from the representative for dropped members), `rank`, `in_cluster`, `cluster_representative`, `was_dropped`, `original_rank`.
 
 **SHAP details.** SHAP is computed on the test set, or on the validation set if `test_size` is 0, or on the training set if both are 0. XGBoost, LightGBM and CatBoost use `TreeExplainer`. TabNet, TabPFN and TabICL use `KernelExplainer`, on the features the model was fitted on. KernelExplainer explains the first `shap_max_samples` rows (default 100) against `shap_background_samples` training rows (default 20), with `shap_nsamples` model calls per row (`auto` = 2 × features + 2048). Its run time grows with each of these, so raise them only when you need more precise values.
+
+### Readable SHAP labels
+
+SHAP tables and plots show `<gene> <variant>` instead of raw ids; anything unresolved keeps its id.
+
+**Inputs**
+- **VCF:** nothing extra. Gene and change come from snpEff `ANN`, e.g. `gyrA S83L`.
+- **panfeed** (these flags need a `panfeed` input):
+  - `--panfeed-kmers kmers_to_hashes.tsv` + `--panaroo-csv gene_presence_absence.csv`, always together: gene level, `ppa presence` / `ppa k-mer`.
+  - `--gff-list gffs.txt`: variant level, e.g. `gyrA T83I`, `nfxB Q12*`, `mexR L45fs`, `nalC c.-15G>A`.
+  - `--reference-strain NAME` (optional): name variants against this sample instead of the most common allele, e.g. `PAO1` (*P. aeruginosa*), `MG1655` (*E. coli* K-12), `NCTC8325` (*S. aureus*), `H37Rv` (*M. tuberculosis*). It must be in the panaroo table and the GFF list, not necessarily phenotyped.
+
+The GFF list holds one path per line: the uncompressed GFFs given to panaroo, with `##FASTA`. The file name without extension is the sample name:
+
+```bash
+ls /data/annotation/*.gff > gffs.txt   # /data/annotation/PAO1.gff -> sample PAO1
+```
+
+**Tracing a panfeed hash**
+1. **Cluster:** its k-mers give the panaroo cluster. A hash in more than `label_max_genes` (5) clusters keeps its id.
+2. **Presence:** if phi with the gene pattern is ≥ `label_phi_gene` (0.9), the label is `<gene> presence`.
+3. **Variant:** up to `label_sample_cap` (150) carriers with the k-mer and 150 without are aligned to one reference allele. The difference in the k-mer window that best separates them is named.
+   - `orientation`: the k-mer spells the variant or the wild type.
+   - Support must be ≥ `label_min_support` (0.7). Otherwise alleles are combined (`gyrA T83I/D87G/D87N`), and failing that the label is `<gene> k-mer`.
+
+Gene names come from panaroo's `Non-unique Gene name`, else the cluster id. The full traceback runs on the top `label_top_n` (100) features, on `n_jobs` processes. Dropped cluster members get gene-level labels.
+
+**Outputs**
+- `shap_importance.tsv`: one row per feature. Columns: `label`, `group`, `type`, `gene`, `gene_source`, `cluster`, `annotation` (panaroo product), `phi`, `variant`, `consequence`, `variant_detail`, `orientation`, `support`, `freq_plus` / `freq_minus`, `n_plus`, `n_minus`, `window`, `reference`, `note`.
+- `shap_summary_aggregated.png`: SHAP summed per sample (SHAP is additive) per variant (`gyrA T83I (n=4)`), else per gene (`gyrA k-mers (n=3)`, or `ttgR k-mer` for a single feature). `(n=K)` is shown only when K > 1. Dots are coloured by the top member, flipped for wild-type k-mers so that red means the variant is present.
+- `shap_importance_aggregated.tsv`: one row per group. Columns: `rank`, `group`, `annotation`, `n_features`, `mean_abs_shap_summed`, `colour_feature`, `colour_flipped`, `features`. It links to `shap_importance.tsv` through `group`.
 
 ### Correlation clusters
 

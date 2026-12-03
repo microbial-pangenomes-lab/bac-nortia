@@ -56,6 +56,25 @@ shap_importance_threshold: null
 # also export dropped cluster members to important_features.tsv
 export_all_important_features: true
 
+# Readable SHAP labels for panfeed hashes (all optional; need a panfeed input)
+# panfeed kmers_to_hashes.tsv and the panaroo gene_presence_absence.csv given to panfeed
+panfeed_kmers: null
+panaroo_csv: null
+# per-sample GFFs with ##FASTA, one path per line (file stem = sample); enables variant names
+gff_list: null
+# samples giving the reference allele, in priority order; default: most common allele
+reference_strains: null
+# hashes in more clusters than this are non-specific
+label_max_genes: 5
+# k-mer/gene phi at or above which the k-mer is gene presence
+label_phi_gene: 0.9
+# genomes aligned per group (gene carriers with / without the k-mer)
+label_sample_cap: 150
+# minimum share of both groups that must agree with the named variant
+label_min_support: 0.7
+# top SHAP features labelled; shap_summary_aggregated.png sums SHAP over their variant/gene groups
+label_top_n: 100
+
 # Resources
 n_jobs: 8
 use_gpu: true

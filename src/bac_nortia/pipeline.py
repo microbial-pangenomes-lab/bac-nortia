@@ -26,7 +26,12 @@ from bac_nortia.models.tuning import tune_model
 from bac_nortia.evaluation.metrics import compute_metrics
 from bac_nortia.evaluation.threshold import select_threshold
 from bac_nortia.evaluation.reports import save_predictions, save_confusion_matrix, save_metrics_summary
-from bac_nortia.interpretation.shap_analysis import compute_shap_values, get_shap_importance, plot_shap_summary
+from bac_nortia.interpretation.shap_analysis import (
+    aggregate_shap, compute_shap_values, get_shap_importance, plot_shap_summary,
+)
+from bac_nortia.interpretation.feature_labels import (
+    aggregation_groups, check_label_inputs, resolve_labels, wants_labels,
+)
 from bac_nortia.interpretation.cluster_recovery import (
     recover_cluster_members,
     apply_importance_threshold,
@@ -157,6 +162,11 @@ def save_selected_features(model, feature_names, clusters, path) -> None:
     logger.info("Selected features saved to %s", path)
 
 
+def _unique_join(values) -> str:
+    """Distinct non-empty values, in order, joined by '; '."""
+    return "; ".join(dict.fromkeys(v for v in values if isinstance(v, str) and v))
+
+
 class NortiaPipeline:
     """End-to-end training pipeline."""
 
@@ -281,6 +291,63 @@ class NortiaPipeline:
             stratify=stratify,
         )
 
+    def _feature_labels(self, top, exported, feature_names, split, samples, out_dir):
+        """(feature -> readable label, label table); full panfeed traceback for top,
+        gene level for the rest."""
+        config = self.config
+        if not wants_labels(config):
+            return {}, None
+        logger.info("Labelling SHAP features")
+        column = {name: j for j, name in enumerate(feature_names)}
+        patterns = {}
+        for name in top:
+            j = column.get(name)
+            if j is None:
+                continue
+            vector = np.zeros(len(samples), dtype=np.uint8)
+            for X, idx in ((split.X_train, split.train_idx), (split.X_val, split.val_idx),
+                           (split.X_test, split.test_idx)):
+                if len(idx):
+                    vector[idx] = np.asarray(X[:, j]).ravel() > 0
+            patterns[name] = vector
+        try:
+            table = resolve_labels(top + exported, patterns, list(samples), config,
+                                   seed=config.random_seed or 0)
+        except Exception as e:
+            logger.warning("Feature labelling failed, keeping feature ids: %s", e)
+            return {}, None
+        logger.info("Labelled %d features (%d resolved)", len(table),
+                    int((table["label"] != table["feature"]).sum()))
+        return dict(zip(table["feature"], table["label"])), table
+
+    def _aggregated_shap(self, labelled, shap_values, shap_data, shap_names, out_dir) -> dict:
+        """SHAP summed per variant (else per gene) over the labelled features.
+
+        Writes shap_importance_aggregated.tsv and shap_summary_aggregated.png;
+        returns feature -> group for shap_importance.tsv.
+        """
+        try:
+            groups = aggregation_groups(labelled)
+            values, colour, names, agg = aggregate_shap(shap_values, shap_data, shap_names, groups)
+            summary = agg[agg["colour"]].rename(columns={
+                "group_rank": "rank", "group_mean_abs_shap": "mean_abs_shap_summed",
+                "feature": "colour_feature", "wild_type_kmer": "colour_flipped"})
+            summary = summary[["rank", "group", "n_features", "mean_abs_shap_summed",
+                               "colour_feature", "colour_flipped"]].copy()
+            summary.insert(2, "annotation", summary["group"].map(
+                agg.merge(labelled[["feature", "annotation"]], on="feature", how="left")
+                .groupby("group")["annotation"].agg(_unique_join)))
+            summary["features"] = summary["group"].map(agg.groupby("group")["feature"].agg(",".join))
+            summary.to_csv(out_dir / "shap_importance_aggregated.tsv", sep="\t", index=False)
+            plot_shap_summary(values, colour, names, out_dir / "shap_summary_aggregated.png",
+                              top_n=self.config.shap_top_n)
+            logger.info("Aggregated SHAP: %d features in %d groups (%d with several features)",
+                        len(agg), len(summary), int((summary["n_features"] > 1).sum()))
+            return dict(zip(agg["feature"], agg["group"]))
+        except Exception as e:
+            logger.warning("Aggregated SHAP plot failed: %s", e)
+            return {}
+
     def run(self) -> None:
         config = self.config
         # Check before any data is loaded.
@@ -291,6 +358,7 @@ class NortiaPipeline:
         if config.test_size < 0 or config.val_size < 0 or config.test_size + config.val_size >= 1:
             raise ValueError(f"test_size and val_size must be >= 0 and sum to less than 1, "
                              f"got {config.test_size} and {config.val_size}")
+        check_label_inputs(config)
         out_dir = Path(config.output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -513,13 +581,6 @@ class NortiaPipeline:
                 )
 
                 importance = get_shap_importance(shap_values, shap_names)
-                importance.to_csv(out_dir / "shap_importance.tsv", sep="\t", index=False)
-
-                plot_shap_summary(
-                    shap_values, shap_data, shap_names,
-                    out_dir / "shap_summary.png",
-                    top_n=config.shap_top_n,
-                )
 
                 logger.info("Recovering feature importance with cluster handling: %s", config.shap_cluster_handling)
                 importance_with_clusters = recover_cluster_members(
@@ -534,6 +595,32 @@ class NortiaPipeline:
                         importance_with_clusters, config.shap_importance_threshold
                     )
                     logger.info("Features above threshold: %d", len(importance_export))
+
+                n_labelled = max(config.shap_top_n, config.label_top_n)
+                labels, label_table = self._feature_labels(
+                    importance["feature"].head(n_labelled).tolist(),
+                    importance_export["feature"].tolist(),
+                    feature_names, split, common_samples, out_dir,
+                )
+                if labels:
+                    for df in (importance, importance_export):
+                        df.insert(1, "label", df["feature"].map(labels).fillna(df["feature"]))
+                group = {}
+                if label_table is not None:
+                    # one table per feature: SHAP, its aggregation group and the label details
+                    labelled = label_table[label_table["feature"].isin(
+                        set(importance["feature"].head(n_labelled)))]
+                    group = self._aggregated_shap(labelled, shap_values, shap_data, shap_names, out_dir)
+                    importance["group"] = importance["feature"].map(group)
+                    importance = importance.merge(labelled.drop(columns="label"), on="feature", how="left")
+                if not group:
+                    # per-feature plot only when there is no aggregated one
+                    plot_shap_summary(
+                        shap_values, shap_data, [labels.get(n, n) for n in shap_names],
+                        out_dir / "shap_summary.png",
+                        top_n=config.shap_top_n,
+                    )
+                importance.to_csv(out_dir / "shap_importance.tsv", sep="\t", index=False)
 
                 importance_export.to_csv(
                     out_dir / "feature_importance_with_clusters.tsv", sep="\t", index=False,

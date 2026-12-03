@@ -65,6 +65,18 @@ class NortiaConfig:
     shap_importance_threshold: Optional[float] = None
     export_all_important_features: bool = True
 
+    # readable SHAP labels for panfeed hashes (optional)
+    panfeed_kmers: Optional[str] = None  # panfeed kmers_to_hashes.tsv
+    panaroo_csv: Optional[str] = None  # panaroo gene_presence_absence.csv
+    gff_list: Optional[str] = None  # per-sample GFFs with ##FASTA, one path per line
+    reference_strains: Optional[list[str]] = None  # samples giving the reference allele
+    label_max_genes: int = 5
+    label_phi_gene: float = 0.9
+    label_sample_cap: int = 150
+    label_min_support: float = 0.7
+    # top SHAP features labelled; the aggregated plot sums SHAP over their variant/gene groups
+    label_top_n: int = 100
+
     n_jobs: int = 8
     use_gpu: bool = True
 

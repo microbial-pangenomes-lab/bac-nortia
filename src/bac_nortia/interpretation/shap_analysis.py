@@ -82,6 +82,59 @@ def get_shap_importance(
     return df
 
 
+def _column(X, j) -> np.ndarray:
+    col = X[:, j]
+    return col.toarray().ravel() if hasattr(col, "toarray") else np.asarray(col, dtype=float).ravel()
+
+
+def aggregate_shap(
+    shap_values: np.ndarray,
+    X,
+    feature_names: list[str],
+    groups: dict[str, tuple[str, bool]],
+) -> tuple[np.ndarray, np.ndarray, list[str], pd.DataFrame]:
+    """Sum SHAP values per group of features (SHAP values are additive).
+
+    groups maps a feature to (group label, flip); features not in groups are left out.
+    The colour value of a group is its top member's value, flipped (1 - x) for
+    wild-type k-mers so that 1 means the variant is present.
+    Returns (values, colour values, group labels, table). The table has one row per
+    feature, groups ranked by mean |summed SHAP| and features by their own mean |SHAP|.
+    """
+    mean_abs = np.mean(np.abs(shap_values), axis=0)
+    members: dict[str, list[int]] = {}
+    for j, name in enumerate(feature_names):
+        if name in groups:
+            members.setdefault(groups[name][0], []).append(j)
+    labels = list(members)
+    values = np.zeros((shap_values.shape[0], len(labels)))
+    colour = np.zeros((shap_values.shape[0], len(labels)))
+    rows, group_shap = [], {}
+    for g, label in enumerate(labels):
+        idx = sorted(members[label], key=lambda j: -mean_abs[j])
+        values[:, g] = shap_values[:, idx].sum(axis=1)
+        top = idx[0]
+        flip = groups[feature_names[top]][1]
+        x = _column(X, top)
+        colour[:, g] = 1 - x if flip else x
+        group_shap[label] = float(np.mean(np.abs(values[:, g])))
+        for j in idx:
+            rows.append({"group": label, "n_features": len(idx),
+                         "group_mean_abs_shap": group_shap[label],
+                         "feature": feature_names[j], "mean_abs_shap": float(mean_abs[j]),
+                         "wild_type_kmer": groups[feature_names[j]][1], "colour": j == top})
+    table = pd.DataFrame(rows, columns=["group", "n_features", "group_mean_abs_shap", "feature",
+                                        "mean_abs_shap", "wild_type_kmer", "colour"])
+    order = sorted(group_shap, key=lambda k: -group_shap[k])
+    rank = {k: i + 1 for i, k in enumerate(order)}
+    table.insert(1, "group_rank", table["group"].map(rank))
+    table = table.sort_values(["group_rank", "mean_abs_shap"], ascending=[True, False],
+                              kind="stable").reset_index(drop=True)
+    shown = [f"{label} (n={len(members[label])})" if len(members[label]) > 1 else label
+             for label in labels]
+    return values, colour, shown, table
+
+
 def plot_shap_summary(
     shap_values: np.ndarray,
     X: np.ndarray,
