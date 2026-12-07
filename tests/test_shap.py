@@ -65,10 +65,11 @@ def test_selected_columns_only(data):
     model = _Linear(columns=[2, 5, 7])
     values, used, X_explained = compute_shap_values(model, X, names, max_samples=15)
     assert used == ["f2", "f5", "f7"]
-    assert values.shape == (15, 3)
-    np.testing.assert_array_equal(X_explained, X[:15][:, [2, 5, 7]])
+    assert values.shape == X_explained.shape == (15, 3)
+    rows = {tuple(r) for r in X[:, [2, 5, 7]]}
+    assert all(tuple(r) in rows for r in X_explained)
     # local accuracy: SHAP values add up to prediction minus the expected value
-    pred = model.predict_proba(X[:15])
+    pred = model.predict_for_explain(X_explained)
     spread = (values.sum(axis=1) - pred)
     assert np.ptp(spread) < 1e-6
 
@@ -184,3 +185,17 @@ def test_tree_models_unchanged(data):
     assert used == names
     assert values.shape == X.shape
     assert X_explained is X
+
+
+def test_explained_rows_are_a_seeded_random_subset(data, kernel_spy):
+    """Explained rows are a seeded random subset."""
+    _, names = data
+    X = np.arange(400, dtype=float).reshape(40, 10) / 400  # row i starts with i / 40
+    run = lambda seed: compute_shap_values(_Linear(), X, names, max_samples=5, n_background=4,
+                                           nsamples=20, seed=seed)[2]
+    a = run(1)
+    np.testing.assert_array_equal(a, run(1))
+    assert a.shape == (5, 10)
+    rows = (a[:, 0] * 40).round().astype(int).tolist()
+    np.testing.assert_array_equal(a, X[rows])
+    assert rows == sorted(rows) and rows != list(range(5))

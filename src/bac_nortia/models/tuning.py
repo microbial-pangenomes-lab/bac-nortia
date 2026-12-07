@@ -11,7 +11,7 @@ from sklearn.metrics import f1_score, mean_squared_error
 
 from bac_nortia.models.base import BaseModel
 from bac_nortia.models.registry import get_model
-from bac_nortia.preprocessing.splitting import cv_splits
+from bac_nortia.preprocessing.splitting import cv_scheme_and_splits
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +37,8 @@ def tune_model(
 ) -> tuple[BaseModel, optuna.Study]:
     """Optuna CV tuning (folds also serve as early-stopping sets); returns an unfitted best-param model and the study."""
     binary = task_type == "binary"
-    folds = cv_splits(y_train, cv_folds, groups=groups, stratify=stratify and binary,
-                      seed=seed, binary=binary)
+    cv_scheme, folds = cv_scheme_and_splits(y_train, cv_folds, groups=groups, stratify=stratify and binary,
+                                            seed=seed, binary=binary)
 
     model_hyperparams = hyperparams_config.get(model_name) if hyperparams_config else None
 
@@ -79,6 +79,7 @@ def tune_model(
         direction="maximize",
         sampler=optuna.samplers.TPESampler(seed=seed),
     )
+    study.set_user_attr("cv_scheme", cv_scheme)
     study.optimize(objective, n_trials=n_trials, callbacks=[log_trial])
 
     logger.info("Best trial: %.4f, params: %s", study.best_trial.value, study.best_trial.params)

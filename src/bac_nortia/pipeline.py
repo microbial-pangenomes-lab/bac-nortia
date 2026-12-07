@@ -13,7 +13,7 @@ import pandas as pd
 from scipy.sparse import issparse
 
 from bac_nortia.config import NortiaConfig
-from bac_nortia.io.phenotype import load_phenotypes
+from bac_nortia.io.phenotype import drop_duplicate_samples, load_phenotypes
 from bac_nortia.io.rtab_panfeed import load_rtab_panfeed
 from bac_nortia.io.filtered_matrix import read_filtered_matrix, write_filtered_matrix
 from bac_nortia.io.vcf import load_vcf
@@ -135,6 +135,16 @@ def read_cache_settings(path: Path, inputs: dict) -> dict | None:
         logger.warning("Input files no longer exist, so the cached filtered matrix is used "
                        "without checking their contents: %s", ", ".join(gone))
     return saved
+
+
+def log_lineage_summary(split_grouped: bool, cv_scheme: str) -> None:
+    """Log where --clusters kept lineages apart."""
+    if not split_grouped:
+        logger.warning("Lineages kept apart: none (random split and tuning CV)")
+    elif "grouped" in cv_scheme:
+        logger.info("Lineages kept apart: train/val/test split and tuning CV")
+    else:
+        logger.warning("Lineages kept apart: train/val/test split only (tuning CV: %s folds)", cv_scheme)
 
 
 def write_cache_settings(path: Path, inputs: dict, samples, train_samples) -> None:
@@ -274,7 +284,9 @@ class NortiaPipeline:
         logger.info("Loading clusters from %s", self.clusters_path)
         clusters_df = pd.read_csv(self.clusters_path, sep="\t", header=None, names=["Sample", "Cluster"],
                                   dtype=str, keep_default_na=False)
-        cluster_map = dict(zip(clusters_df["Sample"], clusters_df["Cluster"]))
+        clusters_df = drop_duplicate_samples(clusters_df.set_index("Sample"),
+                                             f"Clusters file {self.clusters_path}")
+        cluster_map = dict(zip(clusters_df.index, clusters_df["Cluster"]))
         n_missing = sum(name not in cluster_map for name in phenotype.index)
         if n_missing:
             logger.warning("%d of %d samples not in clusters file, each is its own group",
@@ -464,6 +476,7 @@ class NortiaPipeline:
             train_idx=train_idx,
             val_idx=val_idx,
             test_idx=test_idx,
+            grouped=idx_split.grouped,
         )
         logger.info("Split: train=%d, val=%d, test=%d",
                     len(split.y_train), len(split.y_val), len(split.y_test))
@@ -491,10 +504,13 @@ class NortiaPipeline:
             cv_folds=config.cv_folds,
             seed=config.random_seed,
             hyperparams_config=config.model_hyperparams,
-            groups=None if groups is None else groups[split.train_idx],
+            # lineage CV only after a lineage split
+            groups=groups[split.train_idx] if split.grouped else None,
             stratify=stratify,
             **model_kwargs,
         )
+        if groups is not None:
+            log_lineage_summary(split.grouped, study.user_attrs.get("cv_scheme", ""))
         log_memory("tuning")
 
         has_val = len(split.y_val) > 0

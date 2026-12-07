@@ -7,7 +7,7 @@ import array
 from scipy.sparse import lil_matrix, csr_matrix
 from tqdm import tqdm
 
-import pysam
+from bac_nortia.io.utils import open_vcf
 
 
 def _parse_regions(regions_path: str) -> list[tuple[str, str, int, int]]:
@@ -42,7 +42,7 @@ def load_burden(
     if keep_features is not None:
         regions = [r for r in regions if r[0] in keep_features]
 
-    vcf = pysam.VariantFile(vcf_path)
+    vcf = open_vcf(vcf_path)
     sample_names = [str(s) for s in vcf.header.samples]
     n_samples = len(sample_names)
 

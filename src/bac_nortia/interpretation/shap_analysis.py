@@ -35,12 +35,15 @@ def compute_shap_values(
         explainer = shap.TreeExplainer(model.model)
         shap_values = explainer.shap_values(X)
     else:
+        rng = np.random.default_rng(seed)
         source = X if background is None else background
         # KernelExplainer runs ~nsamples x n_background model rows per explained row
         if source.shape[0] > n_background:
-            rows = np.sort(np.random.default_rng(seed).choice(source.shape[0], n_background, replace=False))
+            rows = np.sort(rng.choice(source.shape[0], n_background, replace=False))
             source = source[rows]
-        X = X[:max_samples]
+        # random rows: the first rows follow the input order
+        if X.shape[0] > max_samples:
+            X = X[np.sort(rng.choice(X.shape[0], max_samples, replace=False))]
 
         columns = model.explain_columns()
         if columns is not None:

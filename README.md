@@ -149,7 +149,7 @@ TabICL tunes `max_features` (default range 50–500) and `n_estimators` (ensembl
 
 Two independent options shape the train / validation / test split:
 
-- **`--clusters`** groups samples by lineage or ST. A lineage never spans two splits, so the model is not scored on lineages it has seen. Samples missing from the clusters file each become their own group, with a warning. Samples whose cluster is `-` always go to training.
+- **`--clusters`** groups samples by lineage or ST. A lineage never spans two splits, so the model is not scored on lineages it has seen. Samples missing from the clusters file each become their own group, with a warning. Samples whose cluster is `-` always go to training. Each grouped holdout must hold between half and double the asked size (`test_size` 0.2 of 100 samples: 10–40) and, for binary targets, have both classes on each side. If the lineages cannot give that (too few lineages, one lineage too large, too few samples outside `-`, or every sample in `-`), the whole split is random, as without `--clusters`, with a warning giving the reason. To train on all samples instead, set `test_size` and `val_size` to 0.
 - **`--stratify-split`** (on by default, binary targets only) keeps the positive/negative ratio equal across the splits.
 
 | | stratified (default) | `--no-stratify-split` |
@@ -157,7 +157,9 @@ Two independent options shape the train / validation / test split:
 | **with `--clusters`** | grouped and balanced | grouped only |
 | **without** | balanced only | random |
 
-The tuning folds follow the same two options. If a scheme is impossible (for example fewer lineages than folds, or a fold with only one class), bac-nortia falls back step by step: grouped and balanced, then grouped, then balanced, then random. `pipeline.log` says which scheme was used. This matters for rare phenotypes: if the positives sit in a few lineages, a grouped split alone can leave the test set without positives.
+The train / validation / test split comes first. The tuning folds use lineages only if that split did; otherwise they are random too. If a fold scheme is impossible (for example fewer lineages than folds, or a fold with only one class), the tuning folds fall back step by step: grouped and balanced, then grouped, then balanced, then random; the train / validation / test split is kept. After tuning, `pipeline.log` gives one line: `Lineages kept apart: train/val/test split and tuning CV`, `... split only`, or `... none`. This matters for rare phenotypes: if the positives sit in a few lineages, a grouped split alone can leave the test set without positives.
+
+A sample listed twice in the phenotype or clusters file with the same values is kept once, with a warning; listed twice with different values, it stops the run. Repeated sample names in an Rtab or VCF header also stop the run.
 
 ### No validation split (`val_size: 0`)
 
@@ -201,7 +203,7 @@ The threshold used is saved in `metrics.tsv` and `training_metadata.json`, and `
 - `representative` mode: `feature`, `mean_abs_shap`, `rank`, `cluster_members` (`;`-separated), `cluster_size`.
 - `expand` mode: `feature`, `shap_value` (inherited from the representative for dropped members), `rank`, `in_cluster`, `cluster_representative`, `was_dropped`, `original_rank`.
 
-**SHAP details.** SHAP is computed on the test set, or on the validation set if `test_size` is 0, or on the training set if both are 0. XGBoost, LightGBM and CatBoost use `TreeExplainer`. TabNet, TabPFN and TabICL use `KernelExplainer`, on the features the model was fitted on. KernelExplainer explains the first `shap_max_samples` rows (default 100) against `shap_background_samples` training rows (default 20), with `shap_nsamples` model calls per row (`auto` = 2 × features + 2048). Its run time grows with each of these, so raise them only when you need more precise values.
+**SHAP details.** SHAP is computed on the test set, or on the validation set if `test_size` is 0, or on the training set if both are 0. XGBoost, LightGBM and CatBoost use `TreeExplainer`. TabNet, TabPFN and TabICL use `KernelExplainer`, on the features the model was fitted on. KernelExplainer explains `shap_max_samples` randomly chosen rows (default 100; seeded by `random_seed`) against `shap_background_samples` training rows (default 20), with `shap_nsamples` model calls per row (`auto` = 2 × features + 2048). Its run time grows with each of these, so raise them only when you need more precise values.
 
 ### Readable SHAP labels
 

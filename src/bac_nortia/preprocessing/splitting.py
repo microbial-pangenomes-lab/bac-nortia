@@ -14,6 +14,11 @@ from sklearn.model_selection import (
 
 logger = logging.getLogger(__name__)
 
+# grouped holdout size: half to double the asked size
+SIZE_RANGE = (0.5, 2.0)
+# GroupShuffleSplit draws to try
+GSS_DRAWS = 50
+
 class DataSplit(NamedTuple):
     X_train: np.ndarray
     X_val: np.ndarray
@@ -24,6 +29,8 @@ class DataSplit(NamedTuple):
     train_idx: np.ndarray
     val_idx: np.ndarray
     test_idx: np.ndarray
+    # lineages kept apart
+    grouped: bool = False
 
 
 class _NotPossible(Exception):
@@ -54,29 +61,42 @@ def _random_holdout(
     return train_test_split(indices, test_size=holdout_size, random_state=seed)
 
 
+def _size_ok(n_holdout: int, n: int, holdout_size: float) -> bool:
+    """Holdout size within SIZE_RANGE, rest non-empty."""
+    target = holdout_size * n
+    low, high = SIZE_RANGE
+    return 0 < n_holdout < n and min(low * target, target - 1) <= n_holdout <= max(high * target, target + 1)
+
+
 def _grouped_holdout(
     y: np.ndarray,
     groups: np.ndarray,
     holdout_size: float,
     seed: int | None,
     stratify: bool,
+    what: str = "holdout",
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Split into (train, holdout) keeping groups intact; falls back to GroupShuffleSplit, then a random split."""
+    """(train, holdout) by whole groups near the asked size, else _NotPossible."""
+    n = len(y)
+    n_groups = len(np.unique(groups))
     # A StratifiedGroupKFold fold is ~1/n_splits of the data.
     n_splits = max(2, int(round(1.0 / holdout_size)))
-    placeholder = np.zeros((len(y), 1), dtype=np.float32)
+    placeholder = np.zeros((n, 1), dtype=np.float32)
     binary = _is_binary(y)
+
+    def fits(train, holdout):
+        return _size_ok(len(holdout), n, holdout_size) and (not binary or _both_classes(y, train, holdout))
 
     if stratify and binary:
         try:
             sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
             folds = list(sgkf.split(placeholder, y, groups=groups))
         except ValueError as e:
-            logger.warning("Stratified grouped split unavailable (%s); falling back to GroupShuffleSplit", e)
+            logger.info("Stratified lineage %s set not possible (%s)", what, e)
             folds = []
 
         # A class smaller than n_splits only warns, so check each fold for both classes.
-        usable = [(train, holdout) for train, holdout in folds if _both_classes(y, train, holdout)]
+        usable = [(train, holdout) for train, holdout in folds if fits(train, holdout)]
         if usable:
             prevalence = float(y.mean())
 
@@ -88,28 +108,21 @@ def _grouped_holdout(
                 return (deviation, -minority)
 
             return min(usable, key=rank)
-        if folds:
-            minority = int(min(np.bincount(y.astype(int))))
-            logger.warning(
-                "No stratified grouped fold keeps both classes on each side "
-                "(minority class: %d samples, %d groups); falling back to GroupShuffleSplit",
-                minority, len(np.unique(groups)),
-            )
 
+    # draws pick a share of groups, not samples; the first draw is the old single draw
     try:
-        gss = GroupShuffleSplit(n_splits=1, test_size=holdout_size, random_state=seed)
-        train, holdout = next(gss.split(placeholder, y, groups=groups))
-        if len(train) == 0 or len(holdout) == 0:
-            raise _NotPossible("one side is empty")
-        if binary and not _both_classes(y, train, holdout):
-            raise _NotPossible("one side has a single class")
-        return train, holdout
-    except (ValueError, _NotPossible) as e:
-        logger.warning(
-            "Grouped split not possible (%d groups: %s); using a random split that ignores the groups",
-            len(np.unique(groups)), e,
-        )
-    return _random_holdout(np.arange(len(y)), y, holdout_size, seed, stratify and binary)
+        gss = GroupShuffleSplit(n_splits=GSS_DRAWS, test_size=holdout_size, random_state=seed)
+        for train, holdout in gss.split(placeholder, y, groups=groups):
+            if fits(train, holdout):
+                if stratify and binary:
+                    logger.warning("--clusters: %s set split by lineage but not stratified", what)
+                return train, holdout
+    except ValueError:
+        pass
+    classes = " with both classes" if binary else ""
+    lineages = "1 lineage" if n_groups == 1 else f"{n_groups} lineages"
+    raise _NotPossible(f"{lineages} in {n} samples give no {what} set "
+                       f"of ~{holdout_size * n:.0f}{classes}")
 
 
 def split_data_grouped(
@@ -121,35 +134,48 @@ def split_data_grouped(
     seed: int | None = None,
     stratify: bool = True,
 ) -> DataSplit:
-    """Group-aware train/val/test split; samples with group '-' always go to train."""
+    """Train/val/test by lineage, '-' in train; fully random if the lineages don't fit."""
 
     mask_minus = (groups == "-")
     forced_train_idx = np.where(mask_minus)[0]
     splittable_idx = np.where(~mask_minus)[0]
+    empty = np.array([], dtype=int)
+
+    if len(splittable_idx) == 0:
+        # no lineages: random split
+        if test_size > 0 or val_size > 0:
+            logger.warning("--clusters: all %d samples are in cluster '-'; using a random split", len(y))
+        return split_data(X, y, test_size=test_size, val_size=val_size, stratify=stratify, seed=seed)
 
     y_split = y[splittable_idx]
     groups_split = groups[splittable_idx]
+    n_forced = len(forced_train_idx)
 
-    # sklearn rejects a 0.0 holdout, so test_size/val_size 0 skip it.
-    if test_size == 0.0:
-        train_val_sub_idx = np.arange(len(splittable_idx))
-        test_sub_idx = np.array([], dtype=int)
-    else:
-        train_val_sub_idx, test_sub_idx = _grouped_holdout(
-            y_split, groups_split, test_size, seed, stratify,
-        )
+    try:
+        # sklearn rejects a 0.0 holdout, so test_size/val_size 0 skip it.
+        if test_size == 0.0:
+            train_val_sub_idx = np.arange(len(splittable_idx))
+            test_sub_idx = empty
+        else:
+            train_val_sub_idx, test_sub_idx = _grouped_holdout(
+                y_split, groups_split, test_size, seed, stratify, "test",
+            )
 
-    val_frac_of_trainval = val_size / (1 - test_size)
+        val_frac_of_trainval = val_size / (1 - test_size)
 
-    y_tv = y_split[train_val_sub_idx]
-    groups_tv = groups_split[train_val_sub_idx]
+        y_tv = y_split[train_val_sub_idx]
+        groups_tv = groups_split[train_val_sub_idx]
 
-    if val_size == 0.0:
-        train_sub_idx, val_sub_idx = np.arange(len(train_val_sub_idx)), np.array([], dtype=int)
-    else:
-        train_sub_idx, val_sub_idx = _grouped_holdout(
-            y_tv, groups_tv, val_frac_of_trainval, seed, stratify,
-        )
+        if val_size == 0.0:
+            train_sub_idx, val_sub_idx = np.arange(len(train_val_sub_idx)), empty
+        else:
+            train_sub_idx, val_sub_idx = _grouped_holdout(
+                y_tv, groups_tv, val_frac_of_trainval, seed, stratify, "validation",
+            )
+    except _NotPossible as e:
+        outside = f"; {n_forced} more in cluster '-'" if n_forced else ""
+        logger.warning("--clusters: %s%s; using a random split", e, outside)
+        return split_data(X, y, test_size=test_size, val_size=val_size, stratify=stratify, seed=seed)
 
     test_idx = splittable_idx[test_sub_idx]
     val_idx = splittable_idx[train_val_sub_idx[val_sub_idx]]
@@ -175,7 +201,9 @@ def split_data_grouped(
         train_idx=train_idx,
         val_idx=val_idx,
         test_idx=test_idx,
+        grouped=True,
     )
+
 
 def split_data(
     X: np.ndarray,
@@ -226,7 +254,19 @@ def cv_splits(
     seed: int | None = None,
     binary: bool | None = None,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Tuning-CV (fit, score) pairs from the first workable scheme: stratified grouped, grouped, stratified, random; group '-' is never scored."""
+    """Tuning-CV folds; see cv_scheme_and_splits."""
+    return cv_scheme_and_splits(y, n_splits, groups, stratify, seed, binary)[1]
+
+
+def cv_scheme_and_splits(
+    y: np.ndarray,
+    n_splits: int,
+    groups: np.ndarray | None = None,
+    stratify: bool = True,
+    seed: int | None = None,
+    binary: bool | None = None,
+) -> tuple[str, list[tuple[np.ndarray, np.ndarray]]]:
+    """(scheme, folds): first workable of stratified grouped, grouped, stratified, random; '-' never scored."""
     y = np.asarray(y)
     if binary is None:
         binary = _is_binary(y)
@@ -271,11 +311,10 @@ def cv_splits(
         except (ValueError, _NotPossible) as e:
             if last and isinstance(e, _NotPossible):
                 logger.warning("Tuning CV: %s folds (%s)", name, e)
-                return folds
+                return name, folds
             if last:
                 raise
-            logger.warning("Tuning CV: %s folds not possible (%s); trying %s folds",
-                           name, e, schemes[i + 1][0])
+            logger.info("Tuning CV: no %s folds (%s)", name, e)
             continue
         logger.info("Tuning CV: %d %s folds", n_splits, name)
-        return folds
+        return name, folds

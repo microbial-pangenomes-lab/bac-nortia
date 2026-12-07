@@ -18,6 +18,39 @@ def open_file(path: str | Path) -> IO:
     return open(path, "r")
 
 
+def _vcf_duplicate_sample(path: str | Path) -> str | None:
+    """First repeated sample in the #CHROM line, or None."""
+    try:
+        with open_file(path) as f:
+            for line in f:
+                if line.startswith("#CHROM"):
+                    seen = set()
+                    for name in line.rstrip("\r\n").split("\t")[9:]:
+                        if name in seen:
+                            return name
+                        seen.add(name)
+                    return None
+                if not line.startswith("#"):
+                    return None
+    except (OSError, UnicodeDecodeError):
+        return None
+    return None
+
+
+def open_vcf(path: str | Path):
+    """pysam.VariantFile with a clear error for repeated sample names."""
+    import pysam
+
+    try:
+        return pysam.VariantFile(str(path))
+    except ValueError:
+        dup = _vcf_duplicate_sample(path)
+        if dup is not None:
+            raise ValueError(f"Duplicate sample name in the VCF header of {path}: {dup!r}. "
+                             "Each sample must appear once.") from None
+        raise
+
+
 def detect_delimiter(header_line: str) -> str:
     """Detect delimiter from a header line (tab vs space)."""
     tab_count = header_line.count("\t")

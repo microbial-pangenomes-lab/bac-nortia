@@ -127,3 +127,50 @@ class TestMatrixHelpers:
     def test_stack_single_returns_input(self):
         a = np.ones((3, 2), dtype=np.int8)
         assert stack_columns([a]) is a
+
+
+class TestDuplicateSamples:
+    """Identical repeats are dropped, conflicting ones raise."""
+
+    def _pheno(self, tmp_path, rows):
+        p = tmp_path / "pheno.tsv"
+        p.write_text("strain\tphenotype\n" + "".join(f"{s}\t{v}\n" for s, v in rows))
+        return str(p)
+
+    def test_phenotype_identical_repeat_kept_once(self, tmp_path, caplog):
+        path = self._pheno(tmp_path, [("A", 1), ("B", 0), ("A", 1), ("C", 1)])
+        with caplog.at_level("WARNING"):
+            s = load_phenotypes(path)
+        assert s.index.tolist() == ["A", "B", "C"]
+        assert "1 sample(s) more than once with the same values ('A')" in caplog.text
+
+    def test_phenotype_conflicting_repeat_raises(self, tmp_path):
+        path = self._pheno(tmp_path, [("A", 1), ("B", 0), ("A", 0), ("B", 0)])
+        with pytest.raises(ValueError, match=r"1 sample\(s\) more than once with different values: 'A'"):
+            load_phenotypes(path)
+
+    def test_phenotype_conflict_in_other_column_raises(self, tmp_path):
+        p = tmp_path / "pheno.tsv"
+        p.write_text("strain\tcov\tphenotype\nA\t1\t1\nA\t2\t1\n")
+        with pytest.raises(ValueError, match="different values"):
+            load_phenotypes(str(p))
+
+    def test_vcf_duplicate_sample_names(self, tmp_path):
+        p = tmp_path / "dup.vcf"
+        p.write_text(
+            "##fileformat=VCFv4.2\n##contig=<ID=c1,length=100>\n"
+            '##FORMAT=<ID=GT,Number=1,Type=String,Description="GT">\n'
+            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tA\tB\tA\n"
+            "c1\t5\t.\tA\tT\t.\tPASS\t.\tGT\t1\t0\t0\n")
+        with pytest.raises(ValueError, match="Duplicate sample name in the VCF header .*'A'"):
+            load_vcf(str(p))
+
+    def test_valid_vcf_still_loads(self, tmp_path):
+        p = tmp_path / "ok.vcf"
+        p.write_text(
+            "##fileformat=VCFv4.2\n##contig=<ID=c1,length=100>\n"
+            '##FORMAT=<ID=GT,Number=1,Type=String,Description="GT">\n'
+            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tA\tB\n"
+            "c1\t5\t.\tA\tT\t.\tPASS\t.\tGT\t1\t0\n")
+        mat, features, samples = load_vcf(str(p))
+        assert samples == ["A", "B"] and mat.shape == (2, 1)

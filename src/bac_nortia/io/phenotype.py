@@ -2,8 +2,37 @@
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import pandas as pd
+
+logger = logging.getLogger(__name__)
+
+
+def _examples(names, n: int = 5) -> str:
+    names = list(names)
+    shown = ", ".join(repr(s) for s in names[:n])
+    return shown + (f" and {len(names) - n} more" if len(names) > n else "")
+
+
+def drop_duplicate_samples(df: pd.DataFrame, what: str) -> pd.DataFrame:
+    """One row per sample: identical repeats warn, conflicting ones raise."""
+    repeated = df.index.duplicated(keep=False)
+    if not repeated.any():
+        return df
+    rows = df[repeated]
+    # conflict: repeated rows differ in any column
+    distinct = rows.reset_index().drop_duplicates()
+    counts = distinct.iloc[:, 0].value_counts()
+    conflicting = counts.index[counts > 1]
+    if len(conflicting):
+        raise ValueError(f"{what} lists {len(conflicting)} sample(s) more than once with different "
+                         f"values: {_examples(conflicting)}. Each sample must appear once.")
+    names = rows.index.unique()
+    logger.warning("%s lists %d sample(s) more than once with the same values (%s); keeping one row each",
+                   what, len(names), _examples(names))
+    return df[~df.index.duplicated(keep="first")]
 
 
 def load_phenotypes(path: str, column: str | None = None) -> pd.Series:
@@ -17,8 +46,7 @@ def load_phenotypes(path: str, column: str | None = None) -> pd.Series:
 
     df.index = df.index.astype(str)
 
-    if df.index.duplicated().any():
-        raise ValueError("Phenotype file contains duplicated sample names")
+    df = drop_duplicate_samples(df, f"Phenotype file {path}")
 
     if column is None:
         series = df.iloc[:, -1]

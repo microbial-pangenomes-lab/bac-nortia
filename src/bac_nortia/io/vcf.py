@@ -7,7 +7,7 @@ import array
 from scipy.sparse import csr_matrix
 from tqdm import tqdm
 
-import pysam
+from bac_nortia.io.utils import open_vcf
 
 
 def load_vcf(path: str, min_af: float = 0.0, max_af: float = 1.0,
@@ -16,7 +16,7 @@ def load_vcf(path: str, min_af: float = 0.0, max_af: float = 1.0,
 
     keep_features keeps only these variants and skips AF filtering.
     """
-    vcf = pysam.VariantFile(path)
+    vcf = open_vcf(path)
     sample_names = [str(s) for s in vcf.header.samples]
     n_samples = len(sample_names)
 
