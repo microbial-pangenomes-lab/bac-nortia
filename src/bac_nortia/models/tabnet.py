@@ -7,21 +7,71 @@ import pickle
 from pathlib import Path
 
 import numpy as np
+import scipy.sparse
 import torch
 from scipy.sparse import issparse
 
 from bac_nortia.models.base import BaseModel
 
 
+class _IdentityGroups:
+    """Stands in for TabNet's features x features identity group matrix."""
+
+    def __init__(self, n: int):
+        self.shape = torch.Size([n, n])
+        self.device = torch.device("cpu")
+
+    def to(self, *args, **kwargs):
+        return self
+
+    @classmethod
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        # M @ I == M; any other torch call fails loudly
+        if func is torch.matmul and len(args) == 2 and isinstance(args[1], cls) and not kwargs:
+            return args[0]
+        return NotImplemented
+
+
+def _patch_tabnet():
+    """Skip pytorch-tabnet's dense features x features matrices (quadratic memory)."""
+    import pytorch_tabnet.abstract_model as abstract_model
+
+    if getattr(abstract_model, "_bac_nortia_patched", False):
+        return
+    # abstract_model holds its own references, so patch there, not in utils
+    create_group_matrix = abstract_model.create_group_matrix
+    create_explain_matrix = abstract_model.create_explain_matrix
+
+    def group_matrix(list_groups, input_dim):
+        if not list_groups:
+            return _IdentityGroups(input_dim)
+        return create_group_matrix(list_groups, input_dim)
+
+    def explain_matrix(input_dim, cat_emb_dim, cat_idxs, post_embed_dim):
+        if not cat_idxs and post_embed_dim == input_dim:
+            return scipy.sparse.identity(input_dim, format="csc")
+        return create_explain_matrix(input_dim, cat_emb_dim, cat_idxs, post_embed_dim)
+
+    abstract_model.create_group_matrix = group_matrix
+    abstract_model.create_explain_matrix = explain_matrix
+    abstract_model._bac_nortia_patched = True
+
+
 class TabNetModel(BaseModel):
+    max_epochs = 100
+    patience = 15
+
     def __init__(self, task_type: str = "binary", seed: int | None = None, hyperparams_config: dict | None = None, **kwargs):
         super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
-        
+
         self.use_gpu = kwargs.pop("use_gpu", False)
-        
+
         # TabNet takes neither n_jobs nor early_stopping_rounds (it stops after `patience` epochs)
         kwargs = {k: v for k, v in kwargs.items() if k not in ("n_jobs", "early_stopping_rounds")}
-        
+        # the identity group matrix stand-in can't be indexed by the categorical embedder
+        if kwargs.get("cat_idxs") or kwargs.get("cat_dims"):
+            raise ValueError("TabNet: categorical features (cat_idxs/cat_dims) are not supported")
+
         self.params = {
             "n_d": 8,
             "n_a": 8,
@@ -44,6 +94,7 @@ class TabNetModel(BaseModel):
     def fit(self, X_train, y_train, X_val=None, y_val=None):
         from pytorch_tabnet.tab_model import TabNetClassifier, TabNetRegressor
 
+        _patch_tabnet()
         X_train = self._to_dense(X_train)
         y_train = np.asarray(y_train)
 
@@ -61,10 +112,12 @@ class TabNetModel(BaseModel):
             y_train = y_train.reshape(-1, 1).astype(np.float32)
 
         fit_kwargs = {
-            "max_epochs": 100,
-            "patience": 15,
+            "max_epochs": self.max_epochs,
+            "patience": self.patience,
             "batch_size": min(128, len(y_train)),
             "virtual_batch_size": min(64, len(y_train)),
+            # importances come from SHAP; this pass is dense samples x features per step
+            "compute_importance": False,
         }
 
         if X_val is not None and y_val is not None:
@@ -161,6 +214,8 @@ class TabNetModel(BaseModel):
     @classmethod
     def load(cls, path):
         from pytorch_tabnet.tab_model import TabNetClassifier, TabNetRegressor
+
+        _patch_tabnet()  # load_model rebuilds the network too
         path = Path(path)
         metadata_path = path.with_suffix(".metadata.json")
         if metadata_path.exists():

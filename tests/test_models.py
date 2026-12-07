@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import torch
 import warnings
-from scipy.sparse import csr_matrix
+from scipy.sparse import csr_matrix, issparse
 
 from bac_nortia.models.xgboost import XGBoostModel
 from bac_nortia.models.catboost import CatBoostModel
@@ -124,31 +124,59 @@ class TestTreeModels:
 class TestTabNet:
     @pytest.fixture(autouse=True)
     def fast_tabnet(self, monkeypatch):
-        """Patch TabNetModel.fit to use max_epochs=2 so tests run quickly."""
-        import bac_nortia.models.tabnet as _tn
+        """2 epochs so tests run quickly."""
+        monkeypatch.setattr(TabNetModel, "max_epochs", 2)
+        monkeypatch.setattr(TabNetModel, "patience", 2)
 
-        def _fast_fit(self, X_train, y_train, X_val=None, y_val=None):
-            from pytorch_tabnet.tab_model import TabNetClassifier, TabNetRegressor
-            X_train = self._to_dense(X_train)
-            y_train = np.asarray(y_train)
-            params = dict(self.params)
-            if self.task_type == "binary":
-                self.model = TabNetClassifier(**params)
-            else:
-                self.model = TabNetRegressor(**params)
-                y_train = y_train.reshape(-1, 1).astype(np.float32)
-            fit_kwargs = {
-                "max_epochs": 2,
-                "patience": 2,
-                "batch_size": min(32, len(y_train)),
-                "virtual_batch_size": min(16, len(y_train)),
-            }
-            self.model.fit(X_train, y_train, **fit_kwargs)
+    def _make_model(self, task_type="binary", **kwargs):
+        return TabNetModel(task_type=task_type, seed=42, **kwargs)
 
-        monkeypatch.setattr(_tn.TabNetModel, "fit", _fast_fit)
+    @staticmethod
+    def _group_matrix(m):
+        return m.model.network.tabnet.encoder.group_attention_matrix
 
-    def _make_model(self, task_type="binary"):
-        return TabNetModel(task_type=task_type, seed=42)
+    def test_no_dense_identity_matrices(self, binary_small):
+        from bac_nortia.models.tabnet import _IdentityGroups
+        X, y = binary_small
+        m = self._make_model()
+        m.fit(X, y)
+        assert isinstance(self._group_matrix(m), _IdentityGroups)
+        assert issparse(m.model.reducing_matrix)
+
+    def test_patch_keeps_predictions(self, binary_small, monkeypatch):
+        import pytorch_tabnet.abstract_model as abstract_model
+        import pytorch_tabnet.utils as tabnet_utils
+        X, y = binary_small
+        with monkeypatch.context() as mp:  # pytorch-tabnet's own dense matrices
+            mp.setattr(abstract_model, "create_group_matrix", tabnet_utils.create_group_matrix)
+            mp.setattr(abstract_model, "create_explain_matrix", tabnet_utils.create_explain_matrix)
+            mp.setattr(abstract_model, "_bac_nortia_patched", True, raising=False)
+            dense = self._make_model()
+            dense.fit(X, y)
+            assert isinstance(self._group_matrix(dense), torch.Tensor)
+        patched = self._make_model()
+        patched.fit(X, y)
+        assert not isinstance(self._group_matrix(patched), torch.Tensor)
+        np.testing.assert_array_equal(dense.predict_proba(X), patched.predict_proba(X))
+
+    def test_grouped_features_keep_original_matrix(self, binary_small):
+        X, y = binary_small
+        m = self._make_model(grouped_features=[[0, 1]])
+        m.fit(X, y)
+        assert isinstance(self._group_matrix(m), torch.Tensor)
+        assert m.predict_proba(X).shape == (len(y),)
+
+    def test_categorical_features_rejected(self):
+        with pytest.raises(ValueError, match="categorical"):
+            self._make_model(cat_idxs=[0], cat_dims=[2])
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="no GPU")
+    def test_gpu_fit_predict(self, binary_small):
+        X, y = binary_small
+        m = self._make_model(use_gpu=True)
+        m.fit(X, y)
+        assert m.model.device.type == "cuda"
+        assert m.predict_proba(X).shape == (len(y),)
 
     def test_binary_fit_predict(self, binary_small):
         X, y = binary_small
@@ -195,6 +223,7 @@ class TestTabNet:
         m2 = TabNetModel.load(str(save_path))
         preds_after = m2.predict(X_te)
         np.testing.assert_array_equal(preds_before, preds_after)
+        assert not isinstance(self._group_matrix(m2), torch.Tensor)
 
 
 @pytest.mark.skipif(not HAS_TABPFN, reason="tabpfn not installed")
