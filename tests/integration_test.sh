@@ -713,23 +713,23 @@ assert open(a + '/correlation_clusters.tsv').read() == open(b + '/correlation_cl
 assert gzip.open(a + '/filtered_matrix.tsv.gz').read() == gzip.open(b + '/filtered_matrix.tsv.gz').read(), 'filtered matrices differ'
 print('identical')"
 
-# Rerun on a copy of the CPU run reads filtered_matrix.tsv.gz instead of filtering
+# Rerun on a copy of the CPU run loads its saved filtered_matrix.tsv.gz instead of filtering
 cp -r "$TRAIN_OUTPUT_DIR/train_cpu_correlation" "$TRAIN_OUTPUT_DIR/train_cached_matrix"
-run_test "Rerun on panfeed reads the cached filtered matrix" \
+run_test "Rerun on panfeed loads the saved filtered matrix (--load-variants)" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
     --variant panfeed:$TEST_DATA_DIR/hashes_to_patterns.tsv \
     --phenotype-column phenotype \
     --no-use-gpu \
-    --save-variants \
+    --load-variants \
     --random-seed 42 \
     --n-optuna-trials 1 \
     --cv-folds 2 \
     --output-dir $TRAIN_OUTPUT_DIR/train_cached_matrix \
     --no-shap"
 
-check_metadata "rerun used the cached matrix" \
-    "$TRAIN_OUTPUT_DIR/train_cached_matrix/pipeline.log" "Found existing filtered matrix"
+check_metadata "rerun loaded the saved matrix" \
+    "$TRAIN_OUTPUT_DIR/train_cached_matrix/pipeline.log" "Loading saved variants from"
 
 check_python "the cached matrix gives the same model" \
 "a = open('$TRAIN_OUTPUT_DIR/train_cached_matrix/predictions_test.tsv').read()

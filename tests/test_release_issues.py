@@ -24,4 +24,4 @@ def test_cached_matrix_not_reused_after_settings_change(data_dir, tmp_path, capl
     caplog.clear()
     caplog.set_level("INFO", logger="bac_nortia")
     _cached_run(data_dir, tmp_path, **changed)
-    assert "Found existing filtered matrix" not in caplog.text
+    assert "Loading saved variants" not in caplog.text
