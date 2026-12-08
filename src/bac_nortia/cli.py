@@ -107,7 +107,8 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--shap-cluster-handling", default="expand",
                      choices=["representative", "expand"], action=_Explicit,
                      help="How to handle correlated features in SHAP analysis: "
-                          "'representative' (only kept features) or 'expand' (include dropped cluster members)")
+                          "'representative' (only kept features) or 'expand' (include dropped cluster members, "
+                       "default: expand)")
     train.add_argument("--shap-importance-threshold", type=float, default=None, action=_Explicit,
                      help="Minimum SHAP importance threshold for feature filtering (default: no threshold)")
 
