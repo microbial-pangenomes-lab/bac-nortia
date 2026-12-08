@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import IO
 
 import numpy as np
-from scipy.sparse import csr_matrix
+from scipy.sparse import csr_matrix, hstack, issparse
 
 
 def open_file(path: str | Path) -> IO:
@@ -16,6 +16,39 @@ def open_file(path: str | Path) -> IO:
     if path.endswith(".gz"):
         return gzip.open(path, "rt")
     return open(path, "r")
+
+
+def _vcf_duplicate_sample(path: str | Path) -> str | None:
+    """First repeated sample in the #CHROM line, or None."""
+    try:
+        with open_file(path) as f:
+            for line in f:
+                if line.startswith("#CHROM"):
+                    seen = set()
+                    for name in line.rstrip("\r\n").split("\t")[9:]:
+                        if name in seen:
+                            return name
+                        seen.add(name)
+                    return None
+                if not line.startswith("#"):
+                    return None
+    except (OSError, UnicodeDecodeError):
+        return None
+    return None
+
+
+def open_vcf(path: str | Path):
+    """pysam.VariantFile with a clear error for repeated sample names."""
+    import pysam
+
+    try:
+        return pysam.VariantFile(str(path))
+    except ValueError:
+        dup = _vcf_duplicate_sample(path)
+        if dup is not None:
+            raise ValueError(f"Duplicate sample name in the VCF header of {path}: {dup!r}. "
+                             "Each sample must appear once.") from None
+        raise
 
 
 def detect_delimiter(header_line: str) -> str:
@@ -40,7 +73,18 @@ def subset_matrix_to_samples(
     current_samples: list[str],
     target_samples: list[str],
 ) -> csr_matrix:
-    """Reorder/subset rows of a sparse matrix to match target sample order."""
+    """Reorder/subset rows to target sample order; returns the input uncopied if already in order."""
     sample_to_idx = {s: i for i, s in enumerate(current_samples)}
     indices = [sample_to_idx[s] for s in target_samples]
+    if len(indices) == matrix.shape[0] and indices == list(range(len(indices))):
+        return matrix
     return matrix[indices, :]
+
+
+def stack_columns(matrices: list) -> "csr_matrix | np.ndarray":
+    """Hstack sample-aligned matrices; dense if any input is dense (scipy would sparsify it, bloating memory)."""
+    if len(matrices) == 1:
+        return matrices[0]
+    if any(not issparse(m) for m in matrices):
+        return np.hstack([m.toarray() if issparse(m) else np.asarray(m) for m in matrices])
+    return hstack(matrices, format="csr")

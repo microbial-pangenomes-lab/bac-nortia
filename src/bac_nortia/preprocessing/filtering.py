@@ -12,34 +12,26 @@ def filter_by_af(
     min_af: float = 0.01,
     max_af: float = 0.99,
 ) -> tuple[csr_matrix, list[str]]:
-    """Remove features outside allele frequency range and invariant features.
-
-    Args:
-        X: Sparse matrix (samples x features).
-        feature_names: Feature names matching columns of X.
-        min_af: Minimum allele frequency threshold.
-        max_af: Maximum allele frequency threshold.
-
-    Returns:
-        Filtered (X, feature_names).
-    """
+    """Drop invariant features and those with allele frequency outside [min_af, max_af]."""
     n_samples = X.shape[0]
 
-    # Compute allele frequencies (mean of binary columns)
     if issparse(X):
-        af = np.asarray(X.mean(axis=0)).ravel()
+        # sum / n, not scipy's mean (x * 1/n), so AFs like 2/200 land exactly on 0.01.
+        af = np.asarray(X.sum(axis=0, dtype=np.float64)).ravel() / n_samples
+        variable = np.asarray(X.power(2).sum(axis=0, dtype=np.float64)).ravel() / n_samples - af**2 > 0
     else:
-        af = np.mean(X, axis=0)
+        # Column blocks avoid a full float64 copy of X.
+        X = np.asarray(X)
+        step = max(1, (64 << 20) // max(1, n_samples * X.itemsize))
+        af_parts, variable_parts = [], []
+        for c in range(0, X.shape[1], step):
+            block = X[:, c:c + step]
+            af_parts.append(block.mean(axis=0))
+            variable_parts.append(block.max(axis=0) > block.min(axis=0))
+        af = np.concatenate(af_parts) if af_parts else np.empty(0)
+        variable = np.concatenate(variable_parts) if variable_parts else np.empty(0, dtype=bool)
 
-    # Keep features within AF range
-    mask = (af >= min_af) & (af <= max_af)
-
-    # Also remove invariant features (all 0 or all 1)
-    if issparse(X):
-        col_var = np.asarray(X.power(2).mean(axis=0)).ravel() - af**2
-    else:
-        col_var = np.var(X, axis=0)
-    mask &= col_var > 0
+    mask = (af >= min_af) & (af <= max_af) & variable
 
     keep_idx = np.where(mask)[0]
 

@@ -10,27 +10,18 @@ import numpy as np
 import pytest
 from scipy.sparse import csr_matrix
 
-# ---------------------------------------------------------------------------
-# TabPFN availability flag
-# ---------------------------------------------------------------------------
 HAS_TABPFN = importlib.util.find_spec("tabpfn") is not None
 HAS_TABICL = importlib.util.find_spec("tabicl") is not None
 
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
-
 @pytest.fixture(scope="session")
 def data_dir() -> Path:
-    """Absolute path to the shared data directory."""
     return Path(__file__).parent / "data"
 
 
 @pytest.fixture
 def binary_small() -> tuple[np.ndarray, np.ndarray]:
-    """50×20 synthetic binary classification dataset (seed 42, ~50% balance)."""
+    """50x20 synthetic binary dataset (seed 42, about 50% positives)."""
     rng = np.random.default_rng(42)
     X = rng.random((50, 20)).astype(np.float32)
     y = rng.integers(0, 2, size=50)
@@ -48,7 +39,7 @@ def continuous_small() -> tuple[np.ndarray, np.ndarray]:
 
 @pytest.fixture
 def phenotype_tsv(tmp_path: Path) -> Path:
-    """Small phenotype TSV (4 samples, columns: strain, pheno1, pheno2)."""
+    """4 samples; columns strain, pheno1, pheno2."""
     p = tmp_path / "phenotypes.tsv"
     p.write_text(
         "strain\tpheno1\tpheno2\n"
@@ -61,7 +52,6 @@ def phenotype_tsv(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def rtab_float(tmp_path: Path) -> Path:
-    """Small Rtab file with continuous float values."""
     p = tmp_path / "embeddings.Rtab"
     p.write_text(
         "Feature\tsampleA\tsampleB\tsampleC\tsampleD\n"
@@ -73,7 +63,7 @@ def rtab_float(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def panfeed_tsv(tmp_path: Path) -> Path:
-    """Small panfeed TSV (3 features × 4 samples), tab-delimited."""
+    """3 features x 4 samples."""
     p = tmp_path / "hashes_to_patterns.tsv"
     p.write_text(
         "hashed_pattern\tsampleA\tsampleB\tsampleC\tsampleD\n"
@@ -86,7 +76,7 @@ def panfeed_tsv(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def rtab_plain(tmp_path: Path) -> Path:
-    """Small plain Rtab file (6 features × 4 samples), tab-delimited."""
+    """6 features x 4 samples."""
     p = tmp_path / "features.Rtab"
     p.write_text(
         "Gene\tsampleA\tsampleB\tsampleC\tsampleD\n"
@@ -102,7 +92,7 @@ def rtab_plain(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def rtab_underscores(tmp_path: Path) -> Path:
-    """Rtab file where every feature name contains underscores."""
+    """Every feature name contains underscores."""
     p = tmp_path / "features_underscores.Rtab"
     p.write_text(
         "Gene\tsampleA\tsampleB\tsampleC\tsampleD\n"
@@ -115,7 +105,7 @@ def rtab_underscores(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def panfeed_underscores(tmp_path: Path) -> Path:
-    """Panfeed TSV where every feature name contains underscores."""
+    """Every feature name contains underscores."""
     p = tmp_path / "hashes_underscores.tsv"
     p.write_text(
         "hashed_pattern\tsampleA\tsampleB\tsampleC\tsampleD\n"
@@ -141,11 +131,9 @@ def rtab_with_missing_samples(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def simple_sparse_matrix():
-    """Simple sparse matrix for testing."""
     return csr_matrix(np.array([[1, 0, 1], [0, 1, 0]], dtype=np.float32))
 
 
 @pytest.fixture
 def has_tabpfn() -> bool:
-    """True if the tabpfn package is importable."""
     return HAS_TABPFN

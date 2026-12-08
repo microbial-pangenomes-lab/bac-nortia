@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import pickle
 from pathlib import Path
@@ -9,9 +10,9 @@ from pathlib import Path
 import numpy as np
 import torch
 from scipy.sparse import issparse
-from sklearn.feature_selection import mutual_info_classif, mutual_info_regression
 
 from bac_nortia.models.base import BaseModel
+from bac_nortia.models.feature_selection import select_top
 
 logger = logging.getLogger(__name__)
 
@@ -19,17 +20,15 @@ DEFAULT_RANGES = {
     "max_features": (50, 500),
     "n_estimators": [4, 8, 16, 32],
 }
+# rows per tabicl predict call; larger inputs are predicted in chunks
+PREDICT_CHUNK_ROWS = 8192
 
 
 class TabICLModel(BaseModel):
-    """TabICL wrapper for binary classification and regression.
-
-    Memory grows with rows x columns, so only the max_features columns with the
-    highest mutual information with the target are used.
-    """
+    """TabICL wrapper on the max_features top-MI columns, since memory grows with rows x columns."""
 
     def __init__(self, task_type: str = "binary", seed: int | None = None, max_features: int = 500,
-                 hyperparams_config: dict | None = None, **kwargs):
+                 hyperparams_config: dict | None = None, discrete_features: bool = True, **kwargs):
         if task_type not in ("binary", "continuous"):
             raise ValueError(f"TabICL supports 'binary' and 'continuous' tasks, not '{task_type}'")
         super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
@@ -38,7 +37,9 @@ class TabICLModel(BaseModel):
         self.n_jobs = None if n_jobs in (None, 0) else int(n_jobs)
         self.max_features = int(self._fixed("max_features", max_features))
         self.n_estimators = int(self._fixed("n_estimators", 8))
+        self.discrete_features = discrete_features
         self.selected_features: np.ndarray | None = None
+        self.selection_scores: np.ndarray | None = None
         self.model = None
 
     def _fixed(self, name, default):
@@ -53,46 +54,67 @@ class TabICLModel(BaseModel):
         return "cuda" if self.use_gpu and torch.cuda.is_available() else "cpu"
 
     @staticmethod
-    def _to_dense(X) -> np.ndarray:
-        if issparse(X):
-            X = X.toarray()
-        return np.asarray(X, dtype=np.float32)
+    def _dense(X) -> np.ndarray:
+        return X.toarray() if issparse(X) else np.asarray(X)
 
     def _select_features(self, X: np.ndarray, y: np.ndarray) -> np.ndarray:
         """Keep the max_features columns with the highest mutual information with y."""
-        if X.shape[1] <= self.max_features:
-            self.selected_features = np.arange(X.shape[1])
-            return X
-        mi_fn = mutual_info_classif if self.task_type == "binary" else mutual_info_regression
-        mi = mi_fn(X, y, random_state=self.seed)
-        self.selected_features = np.sort(np.argsort(mi, kind="stable")[-self.max_features:])
-        return X[:, self.selected_features]
+        self.selected_features, self.selection_scores = select_top(
+            X, y, self.max_features, task_type=self.task_type,
+            discrete=self.discrete_features, seed=self.seed, n_jobs=self.n_jobs)
+        return X[:, self.selected_features].astype(np.float32)
 
     def _columns(self, X) -> np.ndarray:
-        X = self._to_dense(X)
-        return X if self.selected_features is None else X[:, self.selected_features]
+        X = self._dense(X)
+        if self.selected_features is not None:
+            X = X[:, self.selected_features]
+        return X.astype(np.float32)
+
+    def explain_columns(self) -> np.ndarray | None:
+        return self.selected_features
+
+    def _chunked(self, fn, X: np.ndarray) -> np.ndarray:
+        """Apply fn in row chunks: tabicl holds all rows' embeddings at once (~90 GB at 230k rows); test rows are independent."""
+        n = PREDICT_CHUNK_ROWS
+        if X.shape[0] <= n:
+            return fn(X)
+        return np.concatenate([fn(X[i:i + n]) for i in range(0, X.shape[0], n)])
+
+    def _proba1(self, X: np.ndarray) -> np.ndarray:
+        return self.model.predict_proba(X)[:, 1]
+
+    def predict_for_explain(self, X_selected):
+        X_selected = np.asarray(X_selected, dtype=np.float32)
+        if self.task_type == "binary":
+            return self._chunked(self._proba1, X_selected)
+        return self._chunked(self.model.predict, X_selected)
 
     def fit(self, X_train, y_train, X_val=None, y_val=None):
         from tabicl import TabICLClassifier, TabICLRegressor
 
         y_train = np.asarray(y_train)
-        X_train = self._select_features(self._to_dense(X_train), y_train)
+        X_train = self._select_features(self._dense(X_train), y_train)
         cls = TabICLClassifier if self.task_type == "binary" else TabICLRegressor
         if self.task_type == "binary":
             y_train = y_train.astype(int)
         logger.info("TabICL on %s: %d samples x %d features, %d estimators",
                     self.device, X_train.shape[0], X_train.shape[1], self.n_estimators)
-        self.model = cls(n_estimators=self.n_estimators, random_state=self.seed,
-                         device=self.device, n_jobs=self.n_jobs)
+        kwargs = {"n_estimators": self.n_estimators, "random_state": self.seed,
+                  "device": self.device, "n_jobs": self.n_jobs}
+        if "use_amp" in inspect.signature(cls.__init__).parameters:
+            # no AMP: GPU matches CPU
+            kwargs["use_amp"] = self.hyperparams_config.get("use_amp", False)
+        self.model = cls(**kwargs)
         self.model.fit(X_train, y_train)
+        self.device_used = self.device
 
     def predict(self, X):
-        return self.model.predict(self._columns(X))
+        return self._chunked(self.model.predict, self._columns(X))
 
     def predict_proba(self, X):
         if self.task_type != "binary":
             return None
-        return self.model.predict_proba(self._columns(X))[:, 1]
+        return self._chunked(self._proba1, self._columns(X))
 
     def get_optuna_params(self, trial) -> dict:
         """Optuna suggestions; a fixed config value skips tuning, [min, max] or a list sets the space."""
@@ -132,6 +154,8 @@ class TabICLModel(BaseModel):
                     "model": self.model,
                     "task_type": self.task_type,
                     "selected_features": self.selected_features,
+                    "selection_scores": self.selection_scores,
+                    "discrete_features": self.discrete_features,
                     "max_features": self.max_features,
                     "n_estimators": self.n_estimators,
                 }, f)
@@ -143,8 +167,10 @@ class TabICLModel(BaseModel):
         path = Path(path)
         with open(path.with_suffix(".pkl"), "rb") as f:
             data = pickle.load(f)
-        obj = cls(task_type=data["task_type"], max_features=data["max_features"])
+        obj = cls(task_type=data["task_type"], max_features=data["max_features"],
+                  discrete_features=data["discrete_features"])
         obj.n_estimators = data["n_estimators"]
         obj.model = data["model"]
         obj.selected_features = data["selected_features"]
+        obj.selection_scores = data["selection_scores"]
         return obj

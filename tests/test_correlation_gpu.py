@@ -1,8 +1,4 @@
-"""GPUCorrelationFilter must keep the same features and clusters as CorrelationFilter.
-
-The torch code path is exercised on the CPU everywhere and on CUDA when a GPU
-is visible.
-"""
+"""GPUCorrelationFilter keeps the same features and clusters as CorrelationFilter."""
 
 from __future__ import annotations
 
@@ -138,6 +134,26 @@ class TestFitCorrelationFilter:
         assert filt.kept_indices is not None
         assert "out of memory" in caplog.text
 
+    @pytest.mark.parametrize("error", [
+        RuntimeError("CUDA error: all CUDA-capable devices are busy or unavailable"),
+        getattr(torch, "AcceleratorError", RuntimeError)("CUDA error: no kernel image is available"),
+    ])
+    def test_unusable_gpu_falls_back_to_cpu(self, monkeypatch, caplog, error):
+        monkeypatch.setattr(corr_mod, "gpu_available", lambda: True)
+
+        def fail(self, X, names):
+            raise error
+
+        monkeypatch.setattr(GPUCorrelationFilter, "fit_transform", fail)
+        X, names = _binary_with_clusters()
+        with caplog.at_level("WARNING"):
+            filt = fit_correlation_filter(X, names, use_gpu=True, device="cpu")
+        assert type(filt) is CorrelationFilter
+        ref = CorrelationFilter()
+        ref.fit_transform(X, names)
+        assert filt.kept_names == ref.kept_names
+        assert "GPU correlation filtering failed (CUDA error" in caplog.text
+
     def test_other_errors_are_not_swallowed(self, monkeypatch):
         monkeypatch.setattr(corr_mod, "gpu_available", lambda: True)
 
@@ -162,3 +178,60 @@ class TestFitCorrelationFilter:
         filt = fit_correlation_filter(X, names, use_gpu=True)
         assert isinstance(filt, GPUCorrelationFilter)
         assert filt.device.type == "cuda"
+
+
+class TestCache:
+    """Integer input is cached as raw int8 columns, other input as standardised float64."""
+
+    def _cache_dtypes(self, X, monkeypatch):
+        dtypes = set()
+        real_empty = torch.empty
+
+        def spy(*args, **kwargs):
+            t = real_empty(*args, **kwargs)
+            if len(t.shape) == 2:
+                dtypes.add(t.dtype)
+            return t
+
+        monkeypatch.setattr(torch, "empty", spy)
+        gpu = GPUCorrelationFilter(chunk_size=37, device="cpu", block_cols=16)
+        gpu.fit_transform(X, [f"f{i}" for i in range(X.shape[1])])
+        return gpu, dtypes
+
+    @pytest.mark.parametrize("dtype", [np.int8, np.int64, np.uint8])
+    def test_integer_input_cached_as_int8(self, monkeypatch, dtype):
+        X, _ = _binary_with_clusters()
+        gpu, dtypes = self._cache_dtypes(X.astype(dtype), monkeypatch)
+        assert gpu.cache_dtype == torch.int8
+        assert dtypes == {torch.int8}
+
+    def test_counts_outside_int8_use_float64(self, monkeypatch):
+        X, _ = _binary_with_clusters()
+        X = X.astype(np.int64) * 300
+        gpu, dtypes = self._cache_dtypes(X, monkeypatch)
+        assert gpu.cache_dtype == torch.float64
+        assert dtypes == {torch.float64}
+
+    @pytest.mark.parametrize("dtype,cached", [(np.float32, torch.float32), (np.float64, torch.float64)])
+    def test_float_input_cached_standardised(self, monkeypatch, dtype, cached):
+        X, _ = _binary_with_clusters()
+        gpu, dtypes = self._cache_dtypes(X.astype(dtype), monkeypatch)
+        assert gpu.cache_dtype == cached
+        assert dtypes == {cached}
+
+    @pytest.mark.parametrize("threshold", [0.5, 0.83, 0.95])
+    def test_counts_same_as_cpu(self, threshold):
+        """Small counts (0-9, e.g. copy numbers) through the int8 cache."""
+        rng = np.random.default_rng(7)
+        base = rng.integers(0, 10, (60, 80)).astype(np.int8)
+        X = np.hstack([base, base[:, :40], 9 - base[:, 40:60]])
+        X = X[:, rng.permutation(X.shape[1])]
+        _assert_same(*_fit_both(X, [f"c{i}" for i in range(X.shape[1])], "cpu", threshold=threshold))
+
+    def test_block_width_capped_by_free_memory(self, monkeypatch):
+        gpu = GPUCorrelationFilter(device="cpu", block_cols=131072)
+        gpu.device = torch.device("cuda")
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device=None: (8 * 1000 * 400, 0))
+        # a quarter of 3.2 MB in float64 columns of 1000 samples
+        assert gpu._block_width(1000, 10**6) == 100
+        assert gpu._block_width(1000, 50) == 50

@@ -9,65 +9,73 @@ correlation_chunk_size: 1000
 # Data splitting
 test_size: 0.2
 val_size: 0.1
-random_seed: 42
-# Balance the phenotype classes across splits (binary targets only).
-# Independent of --clusters, which groups samples by lineage/ST.
+# null = no seed (runs differ); set an integer to reproduce a run
+random_seed: null
+# balance classes across splits (binary only); independent of --clusters
 stratify_split: true
 
-# Decision threshold (binary tasks)
-# threshold_strategy:
-#   - "val_mcc": pick the cut-off maximising MCC on the validation split
-#   - "fixed":   always use decision_threshold
-threshold_strategy: "val_mcc"
+# Decision threshold (binary only)
+# "fixed" (use decision_threshold) or "val_mcc" (maximise MCC on the validation split)
+threshold_strategy: "fixed"
 decision_threshold: 0.5
 
-# Model selection
-model: xgboost
+# Model: xgboost, catboost, lightgbm, tabpfn, tabnet or tabicl
+model: catboost
 
-# Model hyperparameters (optional, per-model config)
-# Format: model_name: {param_name: value_or_range, ...}
-# - Fixed value: use that exact value, skip tuning
-# - List [min, max]: use as Optuna range
-# Example:
+# Per-model hyperparameters: a fixed value, or [min, max] to tune with Optuna, e.g.
 # model_hyperparams:
 #   xgboost:
-#     learning_rate: [0.01, 0.3]  # Tune between 0.01 and 0.3
-#     max_depth: [3, 8]           # Tune between 3 and 8
-#     n_estimators: 500           # Fixed: don't tune
-#   lightgbm:
-#     num_leaves: [15, 127]
-#     learning_rate: 0.1          # Fixed
+#     max_depth: [3, 8]
+#     n_estimators: 500
 model_hyperparams: {}
 
 # Hyperparameter tuning
 n_optuna_trials: 50
 cv_folds: 5
+# binary tuning score: mcc, auc or f1
+tuning_metric: mcc
+# rounds without validation improvement (XGBoost, LightGBM, CatBoost)
 early_stopping_rounds: 50
 
-# TabPFN specific
+# TabPFN: features kept by mutual information
 tabpfn_max_features: 100
 
-# TabICL specific: features kept (by mutual information) before fitting.
-# Tuned by Optuna within 50-500 unless set in model_hyperparams, e.g.
-# model_hyperparams:
-#   tabicl:
-#     max_features: [100, 1000]
-#     n_estimators: [4, 8, 16]
+# TabICL: features kept by mutual information; tuned within 50-500 unless set in model_hyperparams
 tabicl_max_features: 500
 
 # SHAP analysis
 shap_max_samples: 100
+# KernelExplainer only (TabPFN, TabICL, TabNet): background rows from the training split
+shap_background_samples: 20
+# model evaluations per explained row; "auto" = 2 * n_features + 2048
+shap_nsamples: auto
 shap_top_n: 20
 
-# Feature importance handling
-# Options:
-#   - "representative": Only kept features (original behavior)
-#   - "expand": Include dropped cluster members with representative's SHAP value
+# "representative" (kept features only) or "expand" (add dropped cluster members)
 shap_cluster_handling: "expand"
-# Optional threshold to filter features by SHAP importance
+# minimum SHAP importance to keep a feature; null = no filter
 shap_importance_threshold: null
-# Whether to export complete feature importance list (including dropped features)
+# also export dropped cluster members to important_features.tsv
 export_all_important_features: true
+
+# Readable SHAP labels for panfeed hashes (all optional; need a panfeed input)
+# panfeed kmers_to_hashes.tsv and the panaroo gene_presence_absence.csv given to panfeed
+panfeed_kmers: null
+panaroo_csv: null
+# per-sample GFFs with ##FASTA, one path per line (file stem = sample); enables variant names
+gff_list: null
+# samples giving the reference allele, in priority order; default: most common allele
+reference_strains: null
+# hashes in more clusters than this are non-specific
+label_max_genes: 5
+# k-mer/gene phi at or above which the k-mer is gene presence
+label_phi_gene: 0.9
+# genomes aligned per group (gene carriers with / without the k-mer)
+label_sample_cap: 150
+# minimum share of both groups that must agree with the named variant
+label_min_support: 0.7
+# top SHAP features labelled; shap_summary_aggregated.png sums SHAP over their variant/gene groups
+label_top_n: 100
 
 # Resources
 n_jobs: 8

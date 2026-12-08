@@ -1,7 +1,8 @@
-"""read_filtered_matrix must return what pd.read_csv returns, as int8."""
+"""read/write_filtered_matrix must match pd.read_csv (as int8) and DataFrame.to_csv."""
 
 from __future__ import annotations
 
+import gzip
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,7 @@ import pandas as pd
 import pytest
 
 import bac_nortia.io.filtered_matrix as fm
-from bac_nortia.io.filtered_matrix import read_filtered_matrix
+from bac_nortia.io.filtered_matrix import read_filtered_matrix, write_filtered_matrix
 
 
 def _write(df: pd.DataFrame, path: Path) -> Path:
@@ -33,6 +34,16 @@ def _forbid_pandas(monkeypatch):
     def fail(*a, **k):
         raise AssertionError("pandas fallback should not be used")
     monkeypatch.setattr(fm.pd, "read_csv", fail)
+
+
+def test_frame_does_not_copy_the_matrix(tmp_path, monkeypatch):
+    """A copy would be a third matrix in RSS (12 GB peak for a 4 GB matrix)."""
+    stacked = []
+    real_vstack = np.vstack
+    monkeypatch.setattr(fm.np, "vstack", lambda rows: stacked.append(real_vstack(rows)) or stacked[-1])
+    df = read_filtered_matrix(_write(_binary_frame(), tmp_path / "m.tsv.gz"))
+    assert len(stacked) == 1
+    assert np.shares_memory(df.values, stacked[0])
 
 
 class TestFastPath:
@@ -70,8 +81,7 @@ class TestFastPath:
         assert got.values.dtype == np.int8
 
     def test_numeric_sample_names_stay_strings(self, tmp_path):
-        # pandas would turn these into integers, which do not match the
-        # string-indexed phenotype table
+        # pandas would make these ints, which miss the string-indexed phenotype table
         df = _binary_frame(n_samples=5)
         df.index = ["101", "102", "103", "104", "105"]
         p = _write(df, tmp_path / "m.tsv.gz")
@@ -115,3 +125,89 @@ class TestPandasFallback:
         df = _binary_frame(n_features=3)
         df.index.name = "strain"
         self._same_as_pandas(_write(df, tmp_path / "m.tsv.gz"))
+
+
+class TestWriter:
+    """write_filtered_matrix writes the same text as DataFrame.to_csv, much faster."""
+
+    def _text(self, path: Path) -> bytes:
+        with gzip.open(path, "rb") as f:
+            return f.read()
+
+    def _check(self, tmp_path, df, n_jobs=2, fast=True, monkeypatch=None):
+        expected = df.to_csv(sep="\t", lineterminator="\n").encode()
+        if fast and monkeypatch is not None:
+            _forbid_pandas_writer(monkeypatch)
+        p = tmp_path / "w.tsv.gz"
+        write_filtered_matrix(df.values, df.index.tolist(), df.columns.tolist(), p, n_jobs=n_jobs)
+        assert self._text(p) == expected
+        assert not (tmp_path / "w.tsv.gz.tmp").exists()
+        return p
+
+    def test_binary_matches_pandas(self, tmp_path, monkeypatch):
+        self._check(tmp_path, _binary_frame(), monkeypatch=monkeypatch)
+
+    @pytest.mark.parametrize("dtype", [np.int8, np.uint8, np.int64])
+    def test_digits_up_to_nine(self, tmp_path, monkeypatch, dtype):
+        df = _binary_frame().astype(dtype)
+        df.iloc[0, 0], df.iloc[5, 7] = 9, 4
+        self._check(tmp_path, df, monkeypatch=monkeypatch)
+
+    def test_many_gzip_members(self, tmp_path, monkeypatch):
+        """Chunks become separate gzip members; every reader sees one file."""
+        monkeypatch.setattr(fm, "_CHUNK_BYTES", 600 * 3)  # 3 rows per member
+        df = _binary_frame(n_samples=41)
+        p = self._check(tmp_path, df, n_jobs=3, monkeypatch=monkeypatch)
+        monkeypatch.undo()
+        pd.testing.assert_frame_equal(_pandas(p), df.astype(np.int64))
+        got = read_filtered_matrix(p)
+        np.testing.assert_array_equal(got.values, df.values)
+        assert got.index.tolist() == df.index.tolist()
+
+    def test_quoted_names(self, tmp_path, monkeypatch):
+        df = _binary_frame(n_features=3)
+        df.columns = ["plain", 'has "quote"', "tab\there"]
+        df.index = ['S"0', "S 1"] + df.index[2:].tolist()
+        self._check(tmp_path, df, monkeypatch=monkeypatch)
+
+    def test_numeric_sample_names(self, tmp_path, monkeypatch):
+        df = _binary_frame(n_samples=3)
+        df.index = ["101", "102", "103"]
+        p = self._check(tmp_path, df, monkeypatch=monkeypatch)
+        assert read_filtered_matrix(p).index.tolist() == ["101", "102", "103"]
+
+    def test_single_feature(self, tmp_path, monkeypatch):
+        self._check(tmp_path, _binary_frame(n_features=1), monkeypatch=monkeypatch)
+
+    def test_no_samples(self, tmp_path, monkeypatch):
+        self._check(tmp_path, _binary_frame().iloc[:0], monkeypatch=monkeypatch)
+
+    @pytest.mark.parametrize("change", ["float", "ten", "negative", "bool"])
+    def test_other_matrices_written_by_pandas(self, tmp_path, change):
+        df = _binary_frame(n_features=20)
+        if change == "float":
+            df = df.astype(float)
+            df.iloc[0, 0] = 0.5
+        elif change == "ten":
+            df.iloc[0, 0] = 10
+        elif change == "negative":
+            df.iloc[0, 0] = -1
+        else:
+            df = df.astype(bool)
+        self._check(tmp_path, df, fast=False)
+
+    def test_interrupted_write_leaves_no_file(self, tmp_path, monkeypatch):
+        """A partial file would be loaded as the cache by the next --save-variants run."""
+        def fail(*a, **k):
+            raise KeyboardInterrupt
+        monkeypatch.setattr(fm, "_gzip_member", fail)
+        df = _binary_frame()
+        with pytest.raises(KeyboardInterrupt):
+            write_filtered_matrix(df.values, df.index, df.columns, tmp_path / "m.tsv.gz")
+        assert list(tmp_path.iterdir()) == []
+
+
+def _forbid_pandas_writer(monkeypatch):
+    def fail(*a, **k):
+        raise AssertionError("pandas writer should not be used")
+    monkeypatch.setattr(fm.pd.DataFrame, "to_csv", fail)

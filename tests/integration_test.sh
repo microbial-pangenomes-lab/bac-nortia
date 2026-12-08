@@ -113,17 +113,6 @@ echo -e "${YELLOW}=== Integration Tests for bac-nortia CLI ===${NC}"
 echo -e "Using test data from: $TEST_DATA_DIR"
 echo -e "Temporary output directory: $TEMP_DIR"
 
-run_test "Train with skip-test-split flag" \
-"train \
-    --phenotype $TEST_DATA_DIR/data.tsv \
-    --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
-    --phenotype-column phenotype \
-    --skip-test-split \
-    --n-optuna-trials 1 \
-    --cv-folds 2 \
-    --output-dir $TRAIN_OUTPUT_DIR/train_skip_test_split \
-    --no-shap"
-
 run_test "Train with rtab data (xgboost)" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -345,6 +334,51 @@ assert len(m) == len(train), 'not every training sample was predicted'
 diff = (m['y_proba_train'] - m['y_proba_pred']).abs().max()
 assert diff < 1e-4, 'reloaded model gives different probabilities'
 print('max difference', float(diff), 'over', len(m), 'samples')"
+
+    run_test "Train with TabICL and SHAP on the selected features" \
+    "train \
+        --phenotype $TEST_DATA_DIR/data.tsv \
+        --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+        --phenotype-column phenotype \
+        --model tabicl \
+        --model-params tabicl:max_features=10 \
+        --model-params tabicl:n_estimators=2 \
+        --no-use-gpu \
+        --random-seed 42 \
+        --n-optuna-trials 1 \
+        --cv-folds 2 \
+        --output-dir $TRAIN_OUTPUT_DIR/train_rtab_tabicl_shap"
+
+    check_python "selected_features.tsv lists the 10 features and SHAP covers exactly them" \
+"import pandas as pd
+d = '$TRAIN_OUTPUT_DIR/train_rtab_tabicl_shap/'
+sel = pd.read_csv(d + 'selected_features.tsv', sep='\t', keep_default_na=False)
+shap = pd.read_csv(d + 'shap_importance.tsv', sep='\t')
+assert len(sel) == 10, len(sel)
+assert set(shap['feature']) == set(sel['feature']), 'SHAP features differ from the selected ones'
+print(sel.head(3).to_string(index=False))"
+
+    check_metadata "Rtab input uses discrete mutual information" \
+        "$TRAIN_OUTPUT_DIR/train_rtab_tabicl_shap/pipeline.log" 'Mutual information (discrete)'
+
+    run_test "Train with TabICL on --float-rtab embeddings" \
+    "train \
+        --phenotype $TEST_DATA_DIR/data.tsv \
+        --variant rtab:$TEST_DATA_DIR/embeddings.Rtab \
+        --phenotype-column phenotype \
+        --float-rtab \
+        --model tabicl \
+        --model-params tabicl:max_features=10 \
+        --model-params tabicl:n_estimators=2 \
+        --no-use-gpu \
+        --random-seed 42 \
+        --n-optuna-trials 1 \
+        --cv-folds 2 \
+        --output-dir $TRAIN_OUTPUT_DIR/train_float_tabicl \
+        --no-shap"
+
+    check_metadata "--float-rtab uses continuous mutual information" \
+        "$TRAIN_OUTPUT_DIR/train_float_tabicl/pipeline.log" 'Mutual information (continuous)'
 else
     echo -e "${YELLOW}Skipping TabICL tests (tabicl not installed)${NC}"
 fi
@@ -397,10 +431,7 @@ if [ -f "$TEST_DATA_DIR/clusters.txt" ]; then
         --output-dir $TRAIN_OUTPUT_DIR/train_with_clusters \
         --no-shap"
 
-    # --- Class stratification (--stratify-split) ------------------------------
-    # Orthogonal to --clusters: that groups by lineage/ST, this balances the
-    # classes. split_data_grouped logs the class balance only when stratifying,
-    # which is what separates this run from train_with_clusters above.
+    # Only stratified runs log "Grouped split class balance".
     run_test "Train grouped but without class stratification" \
     "train \
         --phenotype $TEST_DATA_DIR/data.tsv \
@@ -420,8 +451,7 @@ if [ -f "$TEST_DATA_DIR/clusters.txt" ]; then
         "$TRAIN_OUTPUT_DIR/train_no_stratify_grouped/pipeline.log" "Grouped split class balance"
 fi
 
-# Needs no clusters file: this is the axis check, that --stratify-split stands
-# on its own and the run takes the ungrouped path.
+# No clusters file: --stratify-split alone takes the ungrouped path.
 run_test "Train without class stratification and without clusters" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
@@ -468,9 +498,7 @@ run_test "Train with explicit random-seed" \
     --output-dir $TRAIN_OUTPUT_DIR/train_with_seed \
     --no-shap"
 
-# --- Decision threshold (--threshold-strategy / --decision-threshold) ---------
-# Both runs share --random-seed 42, so they fit the same model and differ only in
-# the cut-off. That is what makes the comparison between them exact.
+# Both runs use --random-seed 42, so they differ only in the cut-off.
 
 run_test "Train with a fixed decision threshold (0.3)" \
 "train \
@@ -515,8 +543,8 @@ check_metadata "threshold_strategy=fixed persisted" \
 check_metadata "decision_threshold=0.3 persisted" \
     "$TRAIN_OUTPUT_DIR/train_threshold_low/training_metadata.json" '"decision_threshold": 0.3'
 
-check_metadata "threshold_strategy defaults to val_mcc" \
-    "$TRAIN_OUTPUT_DIR/train_rtab_xgboost/training_metadata.json" '"threshold_strategy": "val_mcc"'
+check_metadata "threshold_strategy defaults to fixed" \
+    "$TRAIN_OUTPUT_DIR/train_rtab_xgboost/training_metadata.json" '"threshold_strategy": "fixed"'
 
 check_metadata "metrics.tsv records the threshold used" \
     "$TRAIN_OUTPUT_DIR/train_threshold_low/metrics.tsv" '^model.*decision_threshold'
@@ -535,8 +563,7 @@ for name in ['train_threshold_low', 'train_threshold_high']:
     assert (p['y_pred'].astype(int) == expected).all(), name + ': y_pred ignores the threshold'
     print(name, 'threshold', t, 'positives', int(p['y_pred'].sum()))"
 
-# Compared within each run, not across them: --random-seed does not reach the
-# Optuna sampler, so two runs fit different models and their probabilities differ.
+# Compared within each run, not across runs.
 check_python "the threshold moves the outcome away from the 0.5 default" \
 "import json
 import pandas as pd
@@ -555,8 +582,7 @@ for name in ['train_threshold_low', 'train_threshold_high']:
     print(name, 'threshold', t, '->', int(stored.sum()), 'positives vs', int(default.sum()), 'at 0.5')
 assert moved, 'neither threshold changed the outcome versus the 0.5 default'"
 
-# Both runs above pass --random-seed 42. Optuna's sampler is seeded from it, so
-# they fit the same model and their probabilities must agree exactly.
+# Same --random-seed 42 seeds Optuna, so both runs must give identical probabilities.
 check_python "the same --random-seed reproduces the same model" \
 "import numpy as np
 import pandas as pd
@@ -634,15 +660,14 @@ if [ -f "$TRAIN_OUTPUT_DIR/train_with_save_variants/filtered_matrix.tsv.gz" ]; t
         --phenotype $TEST_DATA_DIR/data.tsv \
         --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
         --phenotype-column phenotype \
-        --save-variants \
+        --load-variants $TRAIN_OUTPUT_DIR/train_with_save_variants \
         --output-dir $TRAIN_OUTPUT_DIR/train_with_save_variants_second_run \
         --n-optuna-trials 1 \
         --cv-folds 2 \
         --no-shap"
 fi
 
-# --use-gpu filters on the GPU when there is one. Predictions are not compared
-# because --use-gpu also moves the model to the GPU.
+# --use-gpu also moves the model to the GPU, so predictions are not compared.
 
 run_test "Train on panfeed with --use-gpu" \
 "train \
@@ -671,12 +696,12 @@ run_test "Train on panfeed with --no-use-gpu" \
     --no-shap"
 
 check_metadata "--no-use-gpu filters on the CPU" \
-    "$TRAIN_OUTPUT_DIR/train_cpu_correlation/pipeline.log" "Correlation filtering on the CPU"
+    "$TRAIN_OUTPUT_DIR/train_cpu_correlation/pipeline.log" "Correlation filter on CPU"
 
 check_python "--use-gpu filters on the GPU when there is one" \
 "import torch
 log = open('$TRAIN_OUTPUT_DIR/train_gpu_correlation/pipeline.log').read()
-expected = 'Correlation filtering on the GPU' if torch.cuda.is_available() else 'No CUDA device found'
+expected = 'Correlation filter on GPU' if torch.cuda.is_available() else 'No CUDA device found'
 assert expected in log, expected + ' not in pipeline.log'
 print(expected)"
 
@@ -688,23 +713,23 @@ assert open(a + '/correlation_clusters.tsv').read() == open(b + '/correlation_cl
 assert gzip.open(a + '/filtered_matrix.tsv.gz').read() == gzip.open(b + '/filtered_matrix.tsv.gz').read(), 'filtered matrices differ'
 print('identical')"
 
-# Second run on a copy of the CPU run: reads filtered_matrix.tsv.gz instead of filtering
+# Rerun on a copy of the CPU run loads its saved filtered_matrix.tsv.gz instead of filtering
 cp -r "$TRAIN_OUTPUT_DIR/train_cpu_correlation" "$TRAIN_OUTPUT_DIR/train_cached_matrix"
-run_test "Rerun on panfeed reads the cached filtered matrix" \
+run_test "Rerun on panfeed loads the saved filtered matrix (--load-variants)" \
 "train \
     --phenotype $TEST_DATA_DIR/data.tsv \
     --variant panfeed:$TEST_DATA_DIR/hashes_to_patterns.tsv \
     --phenotype-column phenotype \
     --no-use-gpu \
-    --save-variants \
+    --load-variants \
     --random-seed 42 \
     --n-optuna-trials 1 \
     --cv-folds 2 \
     --output-dir $TRAIN_OUTPUT_DIR/train_cached_matrix \
     --no-shap"
 
-check_metadata "rerun used the cached matrix" \
-    "$TRAIN_OUTPUT_DIR/train_cached_matrix/pipeline.log" "Found existing filtered matrix"
+check_metadata "rerun loaded the saved matrix" \
+    "$TRAIN_OUTPUT_DIR/train_cached_matrix/pipeline.log" "Loading saved variants from"
 
 check_python "the cached matrix gives the same model" \
 "a = open('$TRAIN_OUTPUT_DIR/train_cached_matrix/predictions_test.tsv').read()

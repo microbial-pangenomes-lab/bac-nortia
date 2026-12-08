@@ -33,9 +33,7 @@ jobs:
   test-tabpfn:
     name: Tests - with TabPFN
     runs-on: ubuntu-latest
-    # Requires HF_TOKEN secret set in repository settings
-    # (token must have accepted terms at huggingface.co/Prior-Labs/tabpfn_2_5)
-    # Only run on manual dispatch or when commit message contains [test-tabpfn]
+    # needs HF_TOKEN with accepted terms at huggingface.co/Prior-Labs/tabpfn_2_5
     if: >
       github.event_name == 'workflow_dispatch' ||
       contains(github.event.head_commit.message, '[test-tabpfn]')
