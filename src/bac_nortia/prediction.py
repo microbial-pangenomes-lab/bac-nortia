@@ -16,6 +16,7 @@ from bac_nortia.io.utils import align_samples, stack_columns, subset_matrix_to_s
 from bac_nortia.preprocessing.correlation import CorrelationFilter
 from bac_nortia.models.registry import get_model
 from bac_nortia.evaluation.reports import save_predictions
+from bac_nortia.log import setup_logging
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,9 @@ class PredictionPipeline:
         logger.info("Model type: %s", self.training_metadata["model_type"])
         logger.info("Task type: %s", self.training_metadata["task_type"])
         logger.info("Training features: %d", len(self.training_metadata["feature_names"]))
+        if "bac_nortia_version" in self.training_metadata:
+            logger.info("Trained with bac-nortia %s on %s", self.training_metadata["bac_nortia_version"],
+                        self.training_metadata.get("device") or "an unknown device")
 
         model_class = get_model(
             self.training_metadata["model_type"],
@@ -223,6 +227,7 @@ class PredictionPipeline:
         """Predict on variant inputs and write a predictions TSV."""
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        setup_logging(output_path.parent / "predict.log")
 
         self.load_model_and_metadata()
 

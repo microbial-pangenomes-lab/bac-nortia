@@ -141,13 +141,36 @@ def _panaroo_chunk(path, start, end, samples, meta_wanted, cells_wanted):
     return meta, cells
 
 
+def panaroo_samples(path) -> list[str]:
+    """Sample columns of a panaroo gene_presence_absence.csv."""
+    with open(path, newline="") as handle:
+        return next(csv.reader([handle.readline()]))[3:]
+
+
+def check_panaroo_samples(path, samples, reference_strains=()) -> None:
+    """Warn about samples or reference strains missing from panaroo."""
+    columns = set(panaroo_samples(path))
+    missing = [s for s in samples if s not in columns]
+    if len(missing) == len(samples):
+        logger.warning(
+            "None of the %d training samples are columns of %s (e.g. %s vs %s): k-mers cannot be "
+            "matched to gene carriers, so no variants are named. Check that the sample names match",
+            len(samples), path, ", ".join(map(str, samples[:3])), ", ".join(sorted(columns)[:3]))
+    elif missing:
+        logger.warning("%d of %d training samples are not columns of %s (e.g. %s); they count as "
+                       "not carrying any gene", len(missing), len(samples), path,
+                       ", ".join(map(str, missing[:3])))
+    absent = [r for r in reference_strains or () if r not in columns]
+    if absent:
+        logger.warning("Reference strain(s) not in %s: %s", path, ", ".join(absent))
+
+
 def read_panaroo_csv(path, meta_wanted, cells_wanted, n_jobs=1):
     """cluster -> (non-unique name, annotation) and cluster -> {sample: cell}.
 
     Lines are filtered on their first field before csv parsing.
     """
-    with open(path, newline="") as handle:
-        samples = next(csv.reader([handle.readline()]))[3:]
+    samples = panaroo_samples(path)
     meta, cells = {}, {}
     for m, c in _scan(path, _panaroo_chunk, (samples, set(meta_wanted), set(cells_wanted)), n_jobs):
         meta.update(m)
@@ -472,6 +495,7 @@ def trace_panfeed(features, patterns, samples, kmers_path, panaroo_csv, gff_list
     cluster members) get gene-level labels only. Features that are not hashes and are
     not in the k-mer map are left out of the result.
     """
+    check_panaroo_samples(panaroo_csv, list(samples), reference_strains)
     kmers = read_kmers(kmers_path, set(features), n_jobs=n_jobs)
     out, specific = {}, {}
     for h in features:

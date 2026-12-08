@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import pickle
 from pathlib import Path
@@ -13,6 +14,15 @@ from bac_nortia.models.base import BaseModel
 from bac_nortia.models.feature_selection import select_top
 
 logger = logging.getLogger(__name__)
+
+
+def _inference_precision(value):
+    """float32 by default; "auto" keeps the library default."""
+    if value is None:
+        return torch.float32
+    if isinstance(value, str) and isinstance(getattr(torch, value, None), torch.dtype):
+        return getattr(torch, value)
+    return value
 
 
 class TabPFNModel(BaseModel):
@@ -77,11 +87,17 @@ class TabPFNModel(BaseModel):
         
         logger.info(f"Initializing TabPFN on device: {device}")
         
-        self.model = TabPFNClassifier(
-            device=device, 
-            n_estimators=n_estimators
-        )
+        kwargs = {"device": device, "n_estimators": n_estimators}
+        accepted = inspect.signature(TabPFNClassifier.__init__).parameters
+        if "random_state" in accepted:
+            kwargs["random_state"] = self.seed
+        precision = _inference_precision(self.hyperparams_config.get("inference_precision"))
+        if "inference_precision" in accepted and precision != "auto":
+            # float32: GPU matches CPU
+            kwargs["inference_precision"] = precision
+        self.model = TabPFNClassifier(**kwargs)
         self.model.fit(X_train, y_train)
+        self.device_used = device
 
     def predict(self, X):
         X = self._to_dense(X)

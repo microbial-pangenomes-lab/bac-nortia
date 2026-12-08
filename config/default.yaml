@@ -32,6 +32,8 @@ model_hyperparams: {}
 # Hyperparameter tuning
 n_optuna_trials: 50
 cv_folds: 5
+# binary tuning score: mcc, auc or f1
+tuning_metric: mcc
 # rounds without validation improvement (XGBoost, LightGBM, CatBoost)
 early_stopping_rounds: 50
 

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from pathlib import Path
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 
 class BaseModel(ABC):
@@ -16,6 +19,10 @@ class BaseModel(ABC):
         self.task_type = task_type
         self.seed = seed
         self.hyperparams_config = hyperparams_config or {}
+        # device used by fit ("cpu", "cuda" or "gpu")
+        self.device_used: str | None = None
+        # default ranges capped by set_tuning_data
+        self._range_caps: dict[str, tuple] = {}
 
     @abstractmethod
     def fit(
@@ -48,6 +55,35 @@ class BaseModel(ABC):
         for key, value in self.hyperparams_config.items():
             if not isinstance(value, (list, tuple)):
                 self.params[key] = value
+
+    def set_tuning_data(self, n_rows: int, y: np.ndarray) -> None:
+        """Fit the search space to the smallest CV fold; no-op by default."""
+
+    def _tuned_low(self, name: str, default: float) -> float:
+        """Lowest value tuning can give a param."""
+        value = self.hyperparams_config.get(name)
+        if value is None:
+            return default
+        return value[0] if isinstance(value, (list, tuple)) else value
+
+    def _cap_range(self, name: str, default_range: tuple, cap: int, n_rows: int) -> None:
+        """Cap a default range; user values are kept (warns if above cap)."""
+        value = self.hyperparams_config.get(name)
+        if value is not None:
+            high = value[-1] if isinstance(value, (list, tuple)) else value
+            if isinstance(high, (int, float)) and high > cap:
+                logger.warning("%s: %s=%s is above %d for %d-row CV training folds; trees may not split "
+                               "and the model may be constant", self.name, name, value, cap, n_rows)
+            return
+        low, high = default_range
+        if cap >= high:
+            return
+        self._range_caps[name] = (low, max(low, cap))
+        if cap <= low:
+            logger.info("%s: %s fixed at %s for %d-row CV training folds", self.name, name, low, n_rows)
+        else:
+            logger.info("%s: %s search range capped to %s-%s for %d-row CV training folds",
+                        self.name, name, low, cap, n_rows)
 
     @abstractmethod
     def save(self, path: str | Path) -> None:

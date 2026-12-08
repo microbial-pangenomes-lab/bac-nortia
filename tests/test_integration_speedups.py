@@ -47,8 +47,9 @@ def _config(data_dir: Path, out_dir: Path, **kw) -> NortiaConfig:
     return NortiaConfig(**base)
 
 
-def _run(config: NortiaConfig) -> Path:
-    NortiaPipeline(config, skip_shap=True, save_variants=True).run()
+def _run(config: NortiaConfig, load: bool = False) -> Path:
+    NortiaPipeline(config, skip_shap=True, save_variants=True,
+                   load_variants="" if load else None).run()
     return Path(config.output_dir)
 
 
@@ -136,7 +137,7 @@ def test_filter_follows_use_gpu(data_dir, tmp_path, monkeypatch, use_gpu):
 
 
 def test_cached_matrix_rerun(data_dir, tmp_path, monkeypatch, old_run):
-    """A second --save-variants run reads filtered_matrix.tsv.gz instead of filtering."""
+    """A --load-variants run reads filtered_matrix.tsv.gz instead of filtering."""
     out = tmp_path / "cached"
     shutil.copytree(old_run, out)
     calls = []
@@ -153,7 +154,7 @@ def test_cached_matrix_rerun(data_dir, tmp_path, monkeypatch, old_run):
         raise AssertionError("the cached run must not filter again")
 
     monkeypatch.setattr(pipeline_mod, "fit_correlation_filter", no_filtering)
-    _run(_config(data_dir, out))
+    _run(_config(data_dir, out), load=True)
     assert len(calls) == 1
     assert (calls[0].dtypes == "int8").all()
     _assert_same_outputs(old_run, out)
@@ -166,6 +167,6 @@ def test_cached_matrix_rerun_old_reader(data_dir, tmp_path, monkeypatch, old_run
     shutil.copytree(old_run, out_new)
     with pytest.MonkeyPatch.context() as mp:
         _old_behaviour(mp)
-        _run(_config(data_dir, out_old))
-    _run(_config(data_dir, out_new))
+        _run(_config(data_dir, out_old), load=True)
+    _run(_config(data_dir, out_new), load=True)
     _assert_same_outputs(out_old, out_new)

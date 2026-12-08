@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import pickle
 from pathlib import Path
@@ -98,9 +99,14 @@ class TabICLModel(BaseModel):
             y_train = y_train.astype(int)
         logger.info("TabICL on %s: %d samples x %d features, %d estimators",
                     self.device, X_train.shape[0], X_train.shape[1], self.n_estimators)
-        self.model = cls(n_estimators=self.n_estimators, random_state=self.seed,
-                         device=self.device, n_jobs=self.n_jobs)
+        kwargs = {"n_estimators": self.n_estimators, "random_state": self.seed,
+                  "device": self.device, "n_jobs": self.n_jobs}
+        if "use_amp" in inspect.signature(cls.__init__).parameters:
+            # no AMP: GPU matches CPU
+            kwargs["use_amp"] = self.hyperparams_config.get("use_amp", False)
+        self.model = cls(**kwargs)
         self.model.fit(X_train, y_train)
+        self.device_used = self.device
 
     def predict(self, X):
         return self._chunked(self.model.predict, self._columns(X))

@@ -6,13 +6,17 @@ import hashlib
 import json
 import logging
 import os
+import shutil
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from scipy.sparse import issparse
 
+from bac_nortia import __version__
 from bac_nortia.config import NortiaConfig
+from bac_nortia.log import setup_logging
 from bac_nortia.io.phenotype import drop_duplicate_samples, load_phenotypes
 from bac_nortia.io.rtab_panfeed import load_rtab_panfeed
 from bac_nortia.io.filtered_matrix import read_filtered_matrix, write_filtered_matrix
@@ -30,7 +34,7 @@ from bac_nortia.interpretation.shap_analysis import (
     aggregate_shap, compute_shap_values, get_shap_importance, plot_shap_summary,
 )
 from bac_nortia.interpretation.feature_labels import (
-    aggregation_groups, check_label_inputs, resolve_labels, wants_labels,
+    aggregation_groups, check_label_inputs, resolve_labels, wants_labels, warn_unlabelled,
 )
 from bac_nortia.interpretation.cluster_recovery import (
     recover_cluster_members,
@@ -72,7 +76,9 @@ def log_memory(step: str) -> None:
     logger.info("Memory after %s: %speak %.1f GB", step, rss, peak_gb)
 
 
-# Inputs of a saved filtered matrix; a rerun reuses it only if they still match.
+# inputs a saved matrix was made from
+FILTERED_MATRIX_NAME = "filtered_matrix.tsv.gz"
+CLUSTERS_NAME = "correlation_clusters.tsv"
 CACHE_SETTINGS_NAME = "filtered_matrix.settings.json"
 CACHE_FORMAT = 1
 
@@ -106,33 +112,29 @@ def _same_setting(current, saved) -> bool:
     return current == saved
 
 
-def read_cache_settings(path: Path, inputs: dict) -> dict | None:
-    """Saved cache settings if they match inputs, else None."""
+def read_cache_settings(path: Path, inputs: dict) -> dict:
+    """Read saved settings; ValueError if missing, bad or changed."""
+    resave = "run once with --save-variants (without --load-variants) to save them again"
     try:
         saved = json.loads(path.read_text())
     except FileNotFoundError:
-        logger.warning("Found a filtered matrix without %s (written by an earlier version); "
-                       "filtering again", path.name)
-        return None
+        raise ValueError(f"--load-variants: {path} not found; {resave}") from None
     except (OSError, ValueError) as e:
-        logger.warning("Cannot read %s (%s); filtering again", path, e)
-        return None
+        raise ValueError(f"--load-variants: cannot read {path} ({e}); {resave}") from None
     if not isinstance(saved, dict) or saved.get("format") != CACHE_FORMAT:
-        logger.warning("%s has an unknown format; filtering again", path)
-        return None
+        raise ValueError(f"--load-variants: {path} has an unknown format; {resave}")
 
     current = json.loads(json.dumps(inputs))  # tuples -> lists, as saved
     old = saved.get("inputs") or {}
     changed = sorted(k for k in set(current) | set(old)
                      if not _same_setting(current.get(k), old.get(k)))
     if changed:
-        logger.warning("The filtered matrix in %s was made with other inputs or settings "
-                       "(changed: %s); filtering again", path.parent, ", ".join(changed))
-        return None
+        raise ValueError(f"--load-variants: the variants in {path.parent} were saved with other "
+                         f"inputs or settings (changed: {', '.join(changed)}); {resave}")
     gone = [v["path"] for v in [*current.get("variant_inputs", []), current.get("regions")]
             if isinstance(v, dict) and v.get("missing")]
     if gone:
-        logger.warning("Input files no longer exist, so the cached filtered matrix is used "
+        logger.warning("Input files no longer exist, so the saved variants are used "
                        "without checking their contents: %s", ", ".join(gone))
     return saved
 
@@ -145,6 +147,24 @@ def log_lineage_summary(split_grouped: bool, cv_scheme: str) -> None:
         logger.info("Lineages kept apart: train/val/test split and tuning CV")
     else:
         logger.warning("Lineages kept apart: train/val/test split only (tuning CV: %s folds)", cv_scheme)
+
+
+def check_final_model(model, X_train, task_type: str, threshold: float, all_constant: bool) -> bool:
+    """Warn if the final model is constant; True if so."""
+    proba = model.predict_proba(X_train) if task_type == "binary" else None
+    values = np.asarray(proba if proba is not None else model.predict(X_train), dtype=float).ravel()
+    if np.ptp(values) < 1e-6:
+        logger.warning(
+            "The final model predicts the same value (%.4g) for every training sample: metrics are "
+            "at chance and all SHAP values are 0. Likely causes: too few samples, leaf-size settings "
+            "too large for the data%s. Try --model-params (e.g. lightgbm:min_child_samples=5), "
+            "more --n-optuna-trials or another --model", values[0],
+            ", every tuning trial was constant" if all_constant else "")
+        return True
+    if task_type == "binary" and proba is not None and len(np.unique(values >= threshold)) == 1:
+        logger.warning("The final model puts every training sample in one class at threshold %.2f",
+                       threshold)
+    return False
 
 
 def write_cache_settings(path: Path, inputs: dict, samples, train_samples) -> None:
@@ -188,12 +208,15 @@ class NortiaPipeline:
         skip_shap: bool = False,
         save_variants: bool = False,
         float_rtab: bool = False,
+        load_variants: str | None = None,
     ):
         self.config = config
         self.regions_path = regions_path
         self.clusters_path = clusters_path
         self.skip_shap = skip_shap
         self.save_variants = save_variants
+        # load dir: "" = output dir, None = no loading
+        self.load_variants = load_variants
         self.float_rtab = float_rtab
 
     def _cache_inputs(self) -> dict:
@@ -330,6 +353,7 @@ class NortiaPipeline:
             return {}, None
         logger.info("Labelled %d features (%d resolved)", len(table),
                     int((table["label"] != table["feature"]).sum()))
+        warn_unlabelled(table)
         return dict(zip(table["feature"], table["label"])), table
 
     def _aggregated_shap(self, labelled, shap_values, shap_data, shap_names, out_dir) -> dict:
@@ -374,14 +398,7 @@ class NortiaPipeline:
         out_dir = Path(config.output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        logging.basicConfig(
-            level=logging.INFO,
-            format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-            handlers=[
-                logging.StreamHandler(),
-                logging.FileHandler(out_dir / "pipeline.log"),
-            ],
-        )
+        setup_logging(out_dir / "pipeline.log")
 
         if self.float_rtab:
             logger.info("rtab variant file is not assumed to be binary (e.g. embeddings).")
@@ -392,45 +409,52 @@ class NortiaPipeline:
         task_type = "binary" if set(unique_vals).issubset({0, 1, 0.0, 1.0}) else "continuous"
         logger.info("Task type: %s (%d samples, %d unique values)", task_type, len(phenotype), len(unique_vals))
 
-        dump_dir = out_dir if self.save_variants else Path("temp")
-        filtered_matrix_path = dump_dir / "filtered_matrix.tsv.gz"
-        settings_path = dump_dir / CACHE_SETTINGS_NAME
-        cache_inputs = self._cache_inputs() if self.save_variants else None
+        filtered_matrix_path = out_dir / FILTERED_MATRIX_NAME
+        settings_path = out_dir / CACHE_SETTINGS_NAME
+        load_dir = None if self.load_variants is None else Path(self.load_variants or out_dir)
+        loaded_from_cache = load_dir is not None
+        cache_inputs = self._cache_inputs() if self.save_variants or loaded_from_cache else None
         stratify = config.stratify_split and task_type == "binary"
+        variants_matrix_filtered = X_sparse = None
 
-        cached = None
-        if self.save_variants and filtered_matrix_path.exists():
-            cached = read_cache_settings(settings_path, cache_inputs)
-        if cached is not None:
-            # filter was fitted on train only, so the split must match before reuse
+        if loaded_from_cache:
+            load_matrix = load_dir / FILTERED_MATRIX_NAME
+            load_clusters = load_dir / CLUSTERS_NAME
+            for path in (load_matrix, load_clusters):
+                if not path.exists():
+                    raise FileNotFoundError(f"--load-variants: {path} not found; "
+                                            "run once with --save-variants to create it")
+            cached = read_cache_settings(load_dir / CACHE_SETTINGS_NAME, cache_inputs)
             common_samples = cached["samples"]
             groups, idx_split = self._split(phenotype.loc[common_samples], stratify, config.test_size)
             train_names = [common_samples[i] for i in idx_split.train_idx]
             if samples_digest(train_names) != cached["train_samples"]:
+                # the filter was fitted on another training split
                 logger.warning(
-                    "The filtered matrix in %s was filtered on other training samples (%s); "
-                    "filtering again", dump_dir,
+                    "The variants in %s were filtered on other training samples (%s); loading them "
+                    "anyway, so filtering saw some of this run's validation/test samples", load_dir,
                     "random_seed is not set, so every run splits differently"
                     if config.random_seed is None else
                     "random_seed, test/val size, --clusters or --stratify-split changed")
-                cached = None
-        loaded_from_cache = cached is not None
-        variants_matrix_filtered = X_sparse = None
 
-        if loaded_from_cache:
-            logger.info("Found existing filtered matrix at %s. Loading and skipping cleanup...", filtered_matrix_path)
-            variants_matrix_filtered = read_filtered_matrix(filtered_matrix_path)
+            logger.info("Loading saved variants from %s (filtering skipped)", load_matrix)
+            variants_matrix_filtered = read_filtered_matrix(load_matrix)
             if [str(s) for s in variants_matrix_filtered.index] != common_samples:
-                raise ValueError(f"The samples of {filtered_matrix_path} differ from those in "
-                                 f"{settings_path}; delete both to filter again")
+                raise ValueError(f"The samples of {load_matrix} differ from those in "
+                                 f"{load_dir / CACHE_SETTINGS_NAME}; save the variants again")
 
             X_dense = variants_matrix_filtered.values
             feature_names = variants_matrix_filtered.columns.tolist()
+            corr_filter = CorrelationFilter.load(load_clusters)
 
-            corr_filter = CorrelationFilter(threshold=config.correlation_threshold)
-            cluster_path = dump_dir / "correlation_clusters.tsv"
-            if cluster_path.exists():
-                corr_filter = CorrelationFilter.load(cluster_path)
+            if load_dir.resolve() != out_dir.resolve():
+                # predict and SHAP need the clusters here
+                corr_filter.save(out_dir / CLUSTERS_NAME)
+                if self.save_variants:
+                    settings_path.unlink(missing_ok=True)
+                    shutil.copyfile(load_matrix, filtered_matrix_path)
+                    shutil.copyfile(load_dir / CACHE_SETTINGS_NAME, settings_path)
+                    logger.info("Saved variants copied to %s", out_dir)
         else:
             X_sparse, feature_names, common_samples = self._load_variants(phenotype)
             groups, idx_split = self._split(phenotype.loc[common_samples], stratify, config.test_size)
@@ -453,15 +477,13 @@ class NortiaPipeline:
             logger.info("After correlation filtering: %d features (%d clusters)",
                         len(feature_names), len(corr_filter.clusters))
 
-            corr_filter.save(out_dir / "correlation_clusters.tsv")
+            corr_filter.save(out_dir / CLUSTERS_NAME)
 
             if self.save_variants:
-                dump_dir.mkdir(parents=True, exist_ok=True)
-                # settings written last so an interrupted run is never reused
+                # settings last: an interrupted copy is never loaded
                 settings_path.unlink(missing_ok=True)
                 write_filtered_matrix(X_dense, common_samples, feature_names,
                                       filtered_matrix_path, n_jobs=config.n_jobs)
-                corr_filter.save(dump_dir / "correlation_clusters.tsv")
                 write_cache_settings(settings_path, cache_inputs, common_samples,
                                      [common_samples[i] for i in train_idx])
                 logger.info("Filtered matrix saved to %s", filtered_matrix_path)
@@ -507,6 +529,7 @@ class NortiaPipeline:
             # lineage CV only after a lineage split
             groups=groups[split.train_idx] if split.grouped else None,
             stratify=stratify,
+            metric=config.tuning_metric,
             **model_kwargs,
         )
         if groups is not None:
@@ -521,10 +544,13 @@ class NortiaPipeline:
             logger.info("No validation split: fitting without early stopping")
             best_model.fit(split.X_train, split.y_train)
         log_memory("the final fit")
+        check_final_model(best_model, split.X_train, task_type, config.decision_threshold,
+                          study.user_attrs.get("all_constant", False))
 
         fixed = {k: v for k, v in ((config.model_hyperparams or {}).get(config.model) or {}).items()
                  if not isinstance(v, (list, tuple))}
-        best_params = {**fixed, **study.best_trial.params}
+        # chosen trial; study.best_trial may be constant
+        best_params = {**fixed, **study.user_attrs.get("best_params", study.best_trial.params)}
         pd.DataFrame([best_params]).to_csv(out_dir / "best_params.tsv", sep="\t", index=False)
 
         if best_model.explain_columns() is not None:
@@ -666,6 +692,10 @@ class NortiaPipeline:
                 "decision_threshold": threshold,
                 "threshold_strategy": threshold_strategy,
                 "early_stopping_rounds": config.early_stopping_rounds,
+                "tuning_metric": config.tuning_metric,
+                "random_seed": config.random_seed,
+                "device": getattr(best_model, "device_used", None),
+                "bac_nortia_version": __version__,
             }
             metadata_path = out_dir / "training_metadata.json"
             with open(metadata_path, "w") as f:

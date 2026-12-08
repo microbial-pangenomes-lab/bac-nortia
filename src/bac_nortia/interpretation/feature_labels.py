@@ -69,6 +69,27 @@ def resolve_labels(features, patterns, samples, config, seed=0) -> pd.DataFrame:
     return pd.DataFrame([records[f] for f in features], columns=LABEL_COLUMNS)
 
 
+_VCF_NAME = re.compile(r"^.+_\d+_[ACGTNacgtn]+_[ACGTNacgtn*]+$")
+
+
+def warn_unlabelled(table: pd.DataFrame) -> None:
+    """Warn when under half of the labellable features got a label."""
+    candidate = (table["type"].fillna("") != "") | table["feature"].map(
+        lambda f: bool(HASH_RE.match(f) or _VCF_NAME.match(f)))
+    rows = table[candidate]
+    failed = rows[rows["label"] == rows["feature"]]
+    if rows.empty or len(failed) * 2 <= len(rows):
+        return
+    reasons = Counter(
+        note if isinstance(note, str) and note else (kind or "no annotation found")
+        for note, kind in zip(failed["note"], failed["type"].fillna("")))
+    logger.warning(
+        "Only %d of %d features could be annotated (%s). Check that sample names and ids match "
+        "between the variant inputs and --panfeed-kmers / --panaroo-csv / --gff-list, or the "
+        "snpEff ANN field for VCFs", len(rows) - len(failed), len(rows),
+        ", ".join(f"{n} {reason}" for reason, n in reasons.most_common()))
+
+
 def aggregation_groups(table: pd.DataFrame) -> dict[str, tuple[str, bool]]:
     """feature -> (group label, flip) for summing SHAP values.
 
@@ -152,6 +173,7 @@ def vcf_labels(features, paths) -> dict[str, dict]:
                 break
             with pysam.VariantFile(path) as vcf:
                 if "ANN" not in vcf.header.info:
+                    logger.warning("%s has no snpEff ANN annotation; its variants keep their ids", path)
                     continue
                 if vcf.index is not None:
                     records = (r for chrom, pos in sorted(set(todo.values()))

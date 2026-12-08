@@ -40,6 +40,7 @@ def main():
         
         use_gpu_cli = cli.pop("use_gpu", None)
         save_variants_cli = cli.pop("save_variants", False)
+        load_variants_cli = cli.pop("load_variants", None)
         float_rtab_cli = cli.pop("float_rtab", False)
 
         config = load_config(yaml_path=config_path, cli_overrides=cli)
@@ -53,6 +54,7 @@ def main():
             clusters_path=clusters_path, 
             skip_shap=skip_shap, 
             save_variants=save_variants_cli,
+            load_variants=load_variants_cli,
             float_rtab=float_rtab_cli,
         )
         pipeline.run()

@@ -660,7 +660,7 @@ if [ -f "$TRAIN_OUTPUT_DIR/train_with_save_variants/filtered_matrix.tsv.gz" ]; t
         --phenotype $TEST_DATA_DIR/data.tsv \
         --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
         --phenotype-column phenotype \
-        --save-variants \
+        --load-variants $TRAIN_OUTPUT_DIR/train_with_save_variants \
         --output-dir $TRAIN_OUTPUT_DIR/train_with_save_variants_second_run \
         --n-optuna-trials 1 \
         --cv-folds 2 \

@@ -44,6 +44,8 @@ class NortiaConfig:
     model: str = "catboost"
     n_optuna_trials: int = 50
     cv_folds: int = 5
+    # binary tuning score: "mcc", "auc" or "f1"
+    tuning_metric: str = "mcc"
     # rounds without validation improvement (XGBoost, LightGBM, CatBoost)
     early_stopping_rounds: int = 50
 

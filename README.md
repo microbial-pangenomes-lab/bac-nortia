@@ -67,7 +67,7 @@ Rtab and panfeed files are checked on load. A file is rejected if it has duplica
 2. Drop variants outside `--min-af` / `--max-af`.
 3. Split the samples into train / validation / test (see [Splitting](#splitting)).
 4. Correlation filter, fitted on the training samples: features correlated above `--correlation-threshold` form a cluster, and only one representative per cluster is kept (see [Correlation clusters](#correlation-clusters)).
-5. Tune hyperparameters with Optuna, using cross-validation on the training split. Each trial is logged.
+5. Tune hyperparameters with Optuna, using cross-validation on the training split. Each trial is logged. See [Tuning](#tuning).
 6. Fit the best model on the training split. XGBoost, LightGBM and CatBoost stop early on the validation split (`early_stopping_rounds`, default 50, also used inside the tuning folds).
 7. Set the decision threshold for binary targets (see [Decision threshold](#decision-threshold)).
 8. Evaluate every split, then compute SHAP importance (unless `--no-shap`).
@@ -77,7 +77,7 @@ Rtab and panfeed files are checked on load. A file is rejected if it has duplica
 
 ## Options
 
-Settings come from `config/default.yaml`, an optional `--config file.yaml`, and CLI flags. CLI flags win over the config file. Some settings exist only in YAML, such as `test_size` (0.2), `val_size` (0.1), `early_stopping_rounds` and the SHAP sample sizes.
+Settings come from `config/default.yaml`, an optional `--config file.yaml`, and CLI flags. CLI flags win over the config file. Some settings exist only in YAML, such as `test_size` (0.2), `val_size` (0.1), `early_stopping_rounds` and `shap_background_samples`.
 
 ### `bac-nortia train`
 
@@ -95,19 +95,23 @@ Settings come from `config/default.yaml`, an optional `--config file.yaml`, and 
 | `--model NAME` | `catboost` | `catboost`, `xgboost`, `lightgbm`, `tabnet`, `tabpfn`, `tabicl` |
 | `--n-optuna-trials INT` | `50` | Tuning trials (at least 1) |
 | `--cv-folds INT` | `5` | Tuning folds (at least 2) |
+| `--tuning-metric` | `mcc` | Score of binary tuning trials: `mcc`, `auc` (from probabilities) or `f1`, see [Tuning](#tuning) |
 | `--model-params MODEL:KEY=VALUE` | — | Fix a hyperparameter (`xgboost:max_depth=6`) or set its tuning range (`lightgbm:num_leaves=[15,127]`). Repeatable |
 | `--random-seed INT` | none | Seed for splits, tuning and models. Without it, runs differ |
 | `--threshold-strategy` | `fixed` | `fixed` or `val_mcc`, see [Decision threshold](#decision-threshold) |
 | `--decision-threshold FLOAT` | `0.5` | Cut-off for `fixed`, and the fallback for `val_mcc` |
 | `--shap-cluster-handling` | `expand` | `expand`: dropped cluster members inherit their representative's SHAP value. `representative`: report kept features only |
 | `--shap-importance-threshold FLOAT` | — | Leave out features below this SHAP importance |
+| `--shap-nsamples INT` | `auto` | KernelExplainer (TabNet, TabPFN, TabICL) model calls per explained row; `auto` = 2 × features + 2048 |
+| `--shap-max-samples INT` | `100` | Rows explained by KernelExplainer |
 | `--no-shap` | off | Skip SHAP |
 | `--panfeed-kmers PATH` / `--panaroo-csv PATH` | — | Readable SHAP labels for `panfeed` inputs, see [SHAP labels](#readable-shap-labels) |
 | `--gff-list PATH` | — | Per-sample GFFs, to name the variant behind each k-mer |
 | `--reference-strain NAME [...]` | most common allele | Sample(s) giving the reference allele for variant names |
-| `--save-variants` | off | Save the filtered matrix and reuse it in later runs, see [Filtered matrix](#filtered-matrix---save-variants) |
+| `--save-variants` | off | Save the filtered matrix and correlation clusters, see [Filtered matrix](#filtered-matrix---save-variants---load-variants) |
+| `--load-variants [DIR]` | off | Load the matrix saved by `--save-variants` from DIR (default: `--output-dir`) and skip filtering |
 | `--n-jobs INT` | `8` | Parallel jobs, also used to read large Rtab/panfeed files |
-| `--use-gpu` / `--no-use-gpu` | on | Use a CUDA GPU for correlation filtering, XGBoost, LightGBM, CatBoost, TabPFN and TabICL. Falls back to the CPU when there is no GPU or it runs out of memory; the result is the same |
+| `--use-gpu` / `--no-use-gpu` | on | Use a CUDA GPU for correlation filtering, TabNet, XGBoost, LightGBM, CatBoost, TabPFN and TabICL. Falls back to the CPU when there is no GPU or it runs out of memory. Some models give different results on GPU and CPU, see [CPU vs GPU](#cpu-vs-gpu) |
 | `--config PATH` | — | YAML config file |
 | `--output-dir PATH` | `results` | Output directory |
 
@@ -120,6 +124,9 @@ Settings come from `config/default.yaml`, an optional `--config file.yaml`, and 
 | `--output PATH` | Predictions TSV (required) |
 | `--regions PATH` | Regions TSV for `burden` |
 | `--allow-missing-variants` | Treat training features missing from the input as absent, with a warning, instead of failing |
+| `--n-jobs INT` | Reader worker processes (default 8) |
+
+`predict` logs to the console and to `predict.log`, next to the `--output` file.
 
 ### More examples
 
@@ -144,6 +151,37 @@ bac-nortia train --phenotype data.tsv --variant rtab:genes.Rtab --model tabicl \
 ```
 
 TabICL tunes `max_features` (default range 50–500) and `n_estimators` (ensemble size; by default one of 4, 8, 16 or 32). In a YAML `model_hyperparams` block, a list gives the choices. A fixed value skips tuning.
+
+```bash
+# Faster SHAP for TabICL, TabPFN or TabNet on many features
+bac-nortia train --phenotype data.tsv --variant rtab:genes.Rtab --model tabicl \
+  --shap-nsamples 200 --shap-max-samples 50 --output-dir out
+```
+
+## Tuning
+
+Each Optuna trial is scored by cross-validation on the training split. Binary trials are scored by MCC (`--tuning-metric`); regression by mean squared error.
+
+**Constant models.** On small datasets, some hyperparameters leave no valid split, so every tree is one leaf and the model predicts the same value for every sample. To avoid picking such a model:
+- MCC scores a constant model 0. F1 (`--tuning-metric f1`, the old default) can rank "everything positive" above every working model when most samples are positive.
+- A trial whose model is constant on any fold is logged as constant and is not picked while any other trial works. If every trial is constant, the best-scoring one is kept with a warning.
+- The default LightGBM `min_child_samples` and XGBoost `min_child_weight` ranges shrink to what the smallest tuning fold can satisfy. Ranges given with `--model-params` are kept, with a warning if they are too large.
+- If the final model still predicts one value (or one class) on the training split, a warning names the likely causes. Its SHAP values are then all 0.
+
+## CPU vs GPU
+
+With the same `--random-seed`, each model repeats its results on the same device. Between GPU and CPU:
+
+| Model | GPU vs CPU |
+|---|---|
+| LightGBM | Identical: double-precision histograms on the GPU (`gpu_use_dp`, on by default) |
+| TabPFN | Probabilities within ~1e-6: full precision on the GPU (`inference_precision`, float32 by default) |
+| TabICL | Probabilities within ~1e-5: no mixed precision on the GPU (`use_amp`, off by default) |
+| **XGBoost** | **Different.** The GPU uses its own histogram algorithm and random numbers |
+| **CatBoost** | **Different**, sometimes by a lot. The GPU is a separate implementation with other defaults |
+| **TabNet** | **Different**, sometimes by a lot. Small rounding differences grow during training |
+
+When results must match across machines, train XGBoost, CatBoost and TabNet with `--no-use-gpu`. For GPU speed at lower precision, turn the defaults off with `--model-params lightgbm:gpu_use_dp=False`, `tabpfn:inference_precision=auto` or `tabicl:use_amp=True`. `training_metadata.json` records the device the model ran on.
 
 ## Splitting
 
@@ -196,14 +234,14 @@ The threshold used is saved in `metrics.tsv` and `training_metadata.json`, and `
 | `selected_features.tsv` | TabPFN/TabICL only: `rank`, `feature`, `mutual_information` (nats), `n_cluster_members`, `cluster_members` |
 | `correlation_clusters.tsv` | One cluster per line: the representative, then the dropped members, tab-separated |
 | `model/` | The trained model, for `predict --model-path` |
-| `training_metadata.json` | Model and task type, feature names, filter settings and decision threshold, used by `predict` |
-| `pipeline.log` | Full log of the run |
+| `training_metadata.json` | Model and task type, feature names, filter settings, decision threshold, tuning metric, seed, device and bac-nortia version, used by `predict` |
+| `pipeline.log` | Full log of the run, starting with the version and command line |
 
 `feature_importance_with_clusters.tsv` columns:
 - `representative` mode: `feature`, `mean_abs_shap`, `rank`, `cluster_members` (`;`-separated), `cluster_size`.
 - `expand` mode: `feature`, `shap_value` (inherited from the representative for dropped members), `rank`, `in_cluster`, `cluster_representative`, `was_dropped`, `original_rank`.
 
-**SHAP details.** SHAP is computed on the test set, or on the validation set if `test_size` is 0, or on the training set if both are 0. XGBoost, LightGBM and CatBoost use `TreeExplainer`. TabNet, TabPFN and TabICL use `KernelExplainer`, on the features the model was fitted on. KernelExplainer explains `shap_max_samples` randomly chosen rows (default 100; seeded by `random_seed`) against `shap_background_samples` training rows (default 20), with `shap_nsamples` model calls per row (`auto` = 2 × features + 2048). Its run time grows with each of these, so raise them only when you need more precise values.
+**SHAP details.** SHAP is computed on the test set, or on the validation set if `test_size` is 0, or on the training set if both are 0. XGBoost, LightGBM and CatBoost use `TreeExplainer`. TabNet, TabPFN and TabICL use `KernelExplainer`, on the features the model was fitted on. KernelExplainer explains `shap_max_samples` randomly chosen rows (default 100; seeded by `random_seed`) against `shap_background_samples` training rows (default 20), with `shap_nsamples` model calls per row (`auto` = 2 × features + 2048). Its run time grows with the product of these, so it is the slow step on wide inputs: with 500 features the defaults run about 6 million model rows. `--shap-nsamples 200 --shap-max-samples 50` cuts this 20–30×, at the cost of noisier values for weak features; the top features usually stay the same.
 
 ### Readable SHAP labels
 
@@ -231,6 +269,10 @@ ls /data/annotation/*.gff > gffs.txt   # /data/annotation/PAO1.gff -> sample PAO
 
 Gene names come from panaroo's `Non-unique Gene name`, else the cluster id. The full traceback runs on the top `label_top_n` (100) features, on `n_jobs` processes. Dropped cluster members get gene-level labels.
 
+If few features can be labelled, a warning gives the reasons (e.g. `40 hash not in kmers_to_hashes`). Warnings also show when the training sample names are not columns of the panaroo CSV, when a `--reference-strain` is missing from it, and when a VCF has no snpEff `ANN` field.
+
+**Unitigs** (e.g. from unitig-caller) cannot be labelled directly. To label them, give them as a `panfeed` input (`--variant panfeed:unitigs.Rtab`, same layout as Rtab) with a panfeed-style `--panfeed-kmers` file you make yourself. It has one tab-separated line per unitig and panaroo cluster it falls in: `cluster`, `sequence`, `unitig id` (the id used in the Rtab). The unitig is then traced like a panfeed k-mer.
+
 **Outputs**
 - `shap_importance.tsv`: one row per feature. Columns: `label`, `group`, `type`, `gene`, `gene_source`, `cluster`, `annotation` (panaroo product), `phi`, `variant`, `consequence`, `variant_detail`, `orientation`, `support`, `freq_plus` / `freq_minus`, `n_plus`, `n_minus`, `window`, `reference`, `note`.
 - `shap_summary_aggregated.png`: SHAP summed per sample (SHAP is additive) per variant (`gyrA T83I (n=4)`), else per gene (`gyrA k-mers (n=3)`, or `ttgR k-mer` for a single feature). `(n=K)` is shown only when K > 1. Dots are coloured by the top member, flipped for wild-type k-mers so that red means the variant is present.
@@ -240,15 +282,21 @@ Gene names come from panaroo's `Non-unique Gene name`, else the cluster id. The 
 
 Features whose Pearson correlation is above `--correlation-threshold` are grouped. Features are processed in file order, and a feature is dropped if it correlates with one already kept. So every cluster has one kept representative, and the result can change slightly if the rows are reordered. SHAP reports the representative only (`representative`), or gives each dropped member the representative's value (`expand`).
 
-### Filtered matrix (`--save-variants`)
+### Filtered matrix (`--save-variants`, `--load-variants`)
 
-Saves `filtered_matrix.tsv.gz`, the samples × kept features after filtering, and `filtered_matrix.settings.json`, a record of what it was made from. A later run reuses the matrix only if nothing that affects it has changed:
+`--save-variants` writes `filtered_matrix.tsv.gz` (samples × kept features after filtering), `correlation_clusters.tsv` and `filtered_matrix.settings.json` (what the matrix was made from) to the output dir.
+
+`--load-variants [DIR]` loads them from DIR (default: `--output-dir`) and skips filtering. The run stops with an error if a file is missing, or if anything that affects the matrix changed:
 - the input files (path, size, modification time);
 - the phenotype column;
-- `min_af`, `max_af`, `--float-rtab`, `correlation_threshold`;
-- the training samples, which depend on `random_seed`, `test_size`, `val_size`, `--clusters` and `--stratify-split`.
+- `min_af`, `max_af`, `--float-rtab`, `correlation_threshold`.
 
-Otherwise the run filters again, overwrites both files, and logs what changed. Without `--random-seed` the split changes every run, so the matrix is never reused. A matrix without the settings file is always rebuilt. If an input file has since been deleted, the matrix is still used, with a warning.
+If the training samples differ (another `random_seed`, `test_size`, `val_size`, `--clusters` or `--stratify-split`, or no seed), the matrix is still loaded, with a warning: the filter was then fitted on samples that may now be in validation or test. If an input file has since been deleted, the matrix is still used, with a warning. When DIR is not the output dir, the clusters are copied there (`predict` needs them); with `--save-variants` as well, the matrix is copied too.
+
+```bash
+bac-nortia train ... --random-seed 1 --save-variants --output-dir run1
+bac-nortia train ... --random-seed 1 --load-variants run1 --model lightgbm --output-dir run2
+```
 
 ## Testing
 

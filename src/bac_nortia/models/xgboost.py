@@ -13,6 +13,17 @@ from bac_nortia.models.base import BaseModel
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_RANGES = {
+    "learning_rate": (0.01, 0.3),
+    "max_depth": (3, 8),
+    "min_child_weight": (1, 10),
+    "subsample": (0.5, 1.0),
+    "colsample_bytree": (0.3, 1.0),
+    "gamma": (0, 5),
+    "n_estimators": (50, 500),
+}
+
+
 class XGBoostModel(BaseModel):
     def __init__(self, task_type: str = "binary", seed: int | None = None, n_jobs: int = 1, hyperparams_config: dict | None = None, **kwargs):
         super().__init__(task_type=task_type, seed=seed, hyperparams_config=hyperparams_config)
@@ -79,6 +90,7 @@ class XGBoostModel(BaseModel):
             # only with an eval_set (xgboost errors otherwise); predictions use the best iteration
             self.model.set_params(early_stopping_rounds=self.early_stopping_rounds)
         self.model.fit(X_train, y_train, **fit_params)
+        self.device_used = self.params.get("device", "cpu")
 
     def predict(self, X):
         return self.model.predict(X)
@@ -88,22 +100,25 @@ class XGBoostModel(BaseModel):
             return self.model.predict_proba(X)[:, 1]
         return None
 
+    def set_tuning_data(self, n_rows, y):
+        """Cap default min_child_weight at hessian * subsample / 4."""
+        if self.task_type == "binary":
+            y = np.asarray(y)
+            n_pos, n_neg = np.sum(y == 1), np.sum(y == 0)
+            # logloss hessian <= 0.25; positives reweighted to n_neg
+            hessian = 0.5 * n_neg if n_pos > 0 else 0.25 * n_rows
+        else:
+            hessian = float(n_rows)
+        subsample = float(self._tuned_low("subsample", DEFAULT_RANGES["subsample"][0]))
+        cap = max(1, int(hessian * subsample / 4))
+        self._cap_range("min_child_weight", DEFAULT_RANGES["min_child_weight"], cap, n_rows)
+
     def get_optuna_params(self, trial) -> dict:
         """Return Optuna-suggested hyperparameters, respecting hyperparams_config."""
-        default_ranges = {
-            "learning_rate": (0.01, 0.3),
-            "max_depth": (3, 8),
-            "min_child_weight": (1, 10),
-            "subsample": (0.5, 1.0),
-            "colsample_bytree": (0.3, 1.0),
-            "gamma": (0, 5),
-            "n_estimators": (50, 500),
-        }
-
         int_params = {"max_depth", "min_child_weight", "n_estimators", "gamma"}
 
         params = {}
-        for param_name, default_range in default_ranges.items():
+        for param_name, default_range in DEFAULT_RANGES.items():
             config_value = self.hyperparams_config.get(param_name)
 
             if config_value is not None:
@@ -121,7 +136,10 @@ class XGBoostModel(BaseModel):
                 else:
                     raise ValueError(f"Invalid config value for {param_name}: {config_value}")
             else:
-                if param_name in int_params:
+                default_range = self._range_caps.get(param_name, default_range)
+                if default_range[0] == default_range[1]:
+                    params[param_name] = default_range[0]  # cap left a single value
+                elif param_name in int_params:
                     params[param_name] = trial.suggest_int(param_name, default_range[0], default_range[1])
                 elif param_name == "learning_rate":
                     params[param_name] = trial.suggest_float(param_name, default_range[0], default_range[1], log=True)
@@ -146,6 +164,7 @@ class XGBoostModel(BaseModel):
         obj = cls(task_type=data["task_type"])
         obj.model = data["model"]
         obj.params = data["params"]
+        obj.device_used = obj.params.get("device")
         return obj
 
     @property

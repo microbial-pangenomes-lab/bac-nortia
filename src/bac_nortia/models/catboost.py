@@ -71,6 +71,7 @@ class CatBoostModel(BaseModel):
             # use_best_model is on by default with an eval_set
             fit_params["early_stopping_rounds"] = self.early_stopping_rounds
         self.model.fit(X_train, y_train, **fit_params)
+        self.device_used = str(self.params.get("task_type", "CPU")).lower()
 
     def predict(self, X):
         return self.model.predict(self._to_dense(X)).ravel()
@@ -151,4 +152,5 @@ class CatBoostModel(BaseModel):
             obj.params.update(params)
         obj.model = CatBoostClassifier() if task_type == "binary" else CatBoostRegressor()
         obj.model.load_model(str(path.with_suffix(".cbm")))
+        obj.device_used = str(obj.params.get("task_type", "CPU")).lower()
         return obj

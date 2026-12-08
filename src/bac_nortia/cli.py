@@ -44,6 +44,12 @@ def _int_at_least(low: int):
     return parse
 
 
+def _nsamples(value: str):
+    if value == "auto":
+        return value
+    return _int_at_least(1)(value)
+
+
 def parse_variant(value: str) -> tuple[str, str]:
     """Parse TYPE:PATH variant specification."""
     valid_types = {"rtab", "vcf", "panfeed", "burden"}
@@ -77,7 +83,11 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--phenotype-column", default=None, help="Phenotype column name (default: last column)")
     train.add_argument("--regions", default=None, help="Regions TSV for burden analysis")
     train.add_argument("--config", default=None, help="Path to YAML config file")
-    train.add_argument("--save-variants", action="store_true", help="Save filtered variants file and load it on subsequent runs skipping the filtering")
+    train.add_argument("--save-variants", action="store_true",
+                       help="Save the filtered matrix and correlation clusters to the output dir")
+    train.add_argument("--load-variants", nargs="?", const="", default=None, metavar="DIR",
+                       help="Load the matrix saved by --save-variants from DIR (default: --output-dir) "
+                            "and skip filtering; fails if it is missing or the inputs changed")
     train.add_argument("--clusters", default=None, 
                        help="Path to clusters file for grouped splitting by lineage/ST. Format: TSV with Sample and Cluster columns. Ensures samples from same cluster don't overlap across splits. Independent of --stratify-split")
     train.add_argument("--stratify-split", default=True, action=_ExplicitBool,
@@ -93,6 +103,8 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--model", default="catboost", choices=["xgboost", "catboost", "lightgbm", "tabpfn", "tabnet", "tabicl"], action=_Explicit)
     train.add_argument("--n-optuna-trials", type=_int_at_least(1), default=50, action=_Explicit)
     train.add_argument("--cv-folds", type=_int_at_least(2), default=5, action=_Explicit)
+    train.add_argument("--tuning-metric", default="mcc", choices=["mcc", "auc", "f1"], action=_Explicit,
+                       help="Score of binary tuning trials: mcc (default), auc (from probabilities) or f1")
     train.add_argument("--random-seed", type=int, default=None, action=_Explicit, help="Random seed for reproducibility (default: None, no seed)")
     train.add_argument("--threshold-strategy", default="fixed", choices=["fixed", "val_mcc"], action=_Explicit,
                        help="Decision threshold for binary tasks: 'fixed' uses --decision-threshold (default), "
@@ -111,6 +123,11 @@ def build_parser() -> argparse.ArgumentParser:
                        "default: expand)")
     train.add_argument("--shap-importance-threshold", type=float, default=None, action=_Explicit,
                      help="Minimum SHAP importance threshold for feature filtering (default: no threshold)")
+    train.add_argument("--shap-nsamples", type=_nsamples, default="auto", action=_Explicit,
+                       help="KernelExplainer (TabPFN, TabICL, TabNet) model evaluations per explained row; "
+                            "'auto' = 2 x features + 2048 (default)")
+    train.add_argument("--shap-max-samples", type=_int_at_least(1), default=100, action=_Explicit,
+                       help="Rows explained by KernelExplainer (default: 100)")
 
     train.add_argument("--panfeed-kmers", default=None,
                        help="panfeed kmers_to_hashes.tsv, for readable SHAP labels (panfeed input only)")
@@ -179,6 +196,7 @@ def parse_args(argv: list[str] | None = None) -> dict:
             ("model", "model"),
             ("n_optuna_trials", "n_optuna_trials"),
             ("cv_folds", "cv_folds"),
+            ("tuning_metric", "tuning_metric"),
             ("random_seed", "random_seed"),
             ("stratify_split", "stratify_split"),
             ("threshold_strategy", "threshold_strategy"),
@@ -188,6 +206,8 @@ def parse_args(argv: list[str] | None = None) -> dict:
             ("use_gpu", "use_gpu"),
             ("shap_cluster_handling", "shap_cluster_handling"),
             ("shap_importance_threshold", "shap_importance_threshold"),
+            ("shap_nsamples", "shap_nsamples"),
+            ("shap_max_samples", "shap_max_samples"),
         ]:
             if cli_name in explicit:
                 overrides[config_name] = getattr(args, cli_name)
@@ -197,6 +217,7 @@ def parse_args(argv: list[str] | None = None) -> dict:
         overrides["skip_shap"] = args.no_shap
         overrides["config_path"] = args.config
         overrides["save_variants"] = args.save_variants
+        overrides["load_variants"] = args.load_variants
         overrides["float_rtab"] = args.float_rtab
         for key in ("panfeed_kmers", "panaroo_csv", "gff_list", "reference_strains"):
             overrides[key] = getattr(args, key)

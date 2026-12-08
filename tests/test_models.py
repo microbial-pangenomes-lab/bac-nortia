@@ -561,3 +561,97 @@ class TestRegistry:
         m = get_model("xgboost", task_type="continuous", seed=123)
         assert m.task_type == "continuous"
         assert m.seed == 123
+
+
+class TestDeviceDefaults:
+    """GPU precision defaults, seeds and recorded device."""
+
+    @pytest.mark.parametrize("name", ["xgboost", "catboost", "lightgbm"])
+    def test_device_used_after_fit(self, name, binary_small):
+        X, y = binary_small
+        m = get_model(name, seed=0, use_gpu=False, n_jobs=1)
+        assert m.device_used is None
+        m.set_params(**({"iterations": 5} if name == "catboost" else {"n_estimators": 5}))
+        m.fit(X, y)
+        assert m.device_used == "cpu"
+
+    def test_lightgbm_gpu_use_dp_default(self):
+        m = LightGBMModel(seed=0)
+        assert m.params["gpu_use_dp"] is True
+        m._build_model()
+        assert m.model.get_params()["gpu_use_dp"] is True
+        assert LightGBMModel(seed=0, hyperparams_config={"gpu_use_dp": False}).params["gpu_use_dp"] is False
+
+    @pytest.mark.parametrize("has_eval_x", [True, False])
+    def test_lightgbm_validation_argument(self, has_eval_x, binary_small, monkeypatch):
+        import bac_nortia.models.lightgbm as lgb_mod
+        seen = {}
+        monkeypatch.setattr(lgb_mod, "_HAS_EVAL_X", has_eval_x)
+        monkeypatch.setattr(lgb_mod.lgb.LGBMClassifier, "fit", lambda self, X, y, **kw: seen.update(kw))
+        X, y = binary_small
+        LightGBMModel(seed=0, use_gpu=False, n_jobs=1).fit(X, y, X, y)
+        if has_eval_x:
+            assert "eval_set" not in seen and len(seen["eval_X"]) == len(seen["eval_y"]) == 1
+        else:
+            assert "eval_X" not in seen and len(seen["eval_set"]) == 1
+
+    @staticmethod
+    def _fake_module(monkeypatch, module, names, params):
+        """Fake module whose estimators record their kwargs."""
+        import sys
+        import types
+        calls = []
+
+        def make(name):
+            ns = {}
+            exec(f"def __init__(self, {', '.join(p + '=None' for p in params)}):\n"
+                 f"    calls.append(dict(locals()))", {"calls": calls}, ns)
+            return type(name, (), {"__init__": ns["__init__"], "fit": lambda self, X, y: None})
+
+        fake = types.ModuleType(module)
+        for name in names:
+            setattr(fake, name, make(name))
+        monkeypatch.setitem(sys.modules, module, fake)
+        return calls
+
+    @pytest.mark.parametrize("config,expected", [
+        ({}, torch.float32),
+        ({"inference_precision": "float64"}, torch.float64),
+        ({"inference_precision": "auto"}, None),
+    ])
+    def test_tabpfn_seed_and_precision(self, config, expected, binary_small, monkeypatch):
+        from bac_nortia.models.tabpfn import TabPFNModel
+        calls = self._fake_module(monkeypatch, "tabpfn", ["TabPFNClassifier"],
+                                  ["device", "n_estimators", "random_state", "inference_precision"])
+        X, y = binary_small
+        m = TabPFNModel(seed=7, max_features=5, hyperparams_config=config)
+        m.fit(X, y)
+        assert calls[-1]["random_state"] == 7
+        assert calls[-1]["inference_precision"] == expected
+        assert m.device_used == "cpu"
+
+    def test_tabpfn_old_signature(self, binary_small, monkeypatch):
+        from bac_nortia.models.tabpfn import TabPFNModel
+        calls = self._fake_module(monkeypatch, "tabpfn", ["TabPFNClassifier"], ["device", "n_estimators"])
+        X, y = binary_small
+        TabPFNModel(seed=7, max_features=5).fit(X, y)
+        assert set(calls[-1]) == {"self", "device", "n_estimators"}
+
+    @pytest.mark.parametrize("config,expected", [({}, False), ({"use_amp": "auto"}, "auto")])
+    def test_tabicl_use_amp(self, config, expected, binary_small, monkeypatch):
+        from bac_nortia.models.tabicl import TabICLModel
+        calls = self._fake_module(monkeypatch, "tabicl", ["TabICLClassifier", "TabICLRegressor"],
+                                  ["n_estimators", "random_state", "device", "n_jobs", "use_amp"])
+        X, y = binary_small
+        m = TabICLModel(seed=0, max_features=5, hyperparams_config=config)
+        m.fit(X, y)
+        assert calls[-1]["use_amp"] == expected
+        assert m.device_used == "cpu"
+
+    def test_tabicl_without_use_amp(self, binary_small, monkeypatch):
+        from bac_nortia.models.tabicl import TabICLModel
+        calls = self._fake_module(monkeypatch, "tabicl", ["TabICLClassifier", "TabICLRegressor"],
+                                  ["n_estimators", "random_state", "device", "n_jobs"])
+        X, y = binary_small
+        TabICLModel(seed=0, max_features=5).fit(X, y)
+        assert "use_amp" not in calls[-1]

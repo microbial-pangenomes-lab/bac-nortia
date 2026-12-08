@@ -133,6 +133,7 @@ class TabNetModel(BaseModel):
                 fit_kwargs["eval_metric"] = ["rmse"]
 
         self.model.fit(X_train, y_train, **fit_kwargs)
+        self.device_used = params["device_name"]
 
     def predict(self, X):
         X = self._to_dense(X)
