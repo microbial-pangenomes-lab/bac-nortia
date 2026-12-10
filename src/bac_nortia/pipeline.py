@@ -463,6 +463,10 @@ class NortiaPipeline:
         y = phenotype.values.astype(np.float64)
         log_memory("loading")
         train_idx, val_idx, test_idx = idx_split.train_idx, idx_split.val_idx, idx_split.test_idx
+        if config.model == "tabpfn":
+            # fail before filtering and tuning, not at the final fit
+            from bac_nortia.models.tabpfn import check_cpu_samples, select_device
+            check_cpu_samples(len(train_idx), select_device(config.use_gpu), config.use_gpu)
 
         if not loaded_from_cache:
             logger.info("Correlation filtering (threshold: %.2f)", config.correlation_threshold)
@@ -692,7 +696,7 @@ class NortiaPipeline:
                 "decision_threshold": threshold,
                 "threshold_strategy": threshold_strategy,
                 "early_stopping_rounds": config.early_stopping_rounds,
-                "tuning_metric": config.tuning_metric,
+                "tuning_metric": config.tuning_metric if task_type == "binary" else "neg_mse",
                 "random_seed": config.random_seed,
                 "device": getattr(best_model, "device_used", None),
                 "bac_nortia_version": __version__,
