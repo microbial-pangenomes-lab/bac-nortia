@@ -232,10 +232,41 @@ class TestTabPFN:
         from bac_nortia.models.tabpfn import TabPFNModel
         return TabPFNModel(task_type="binary", seed=42, **kwargs)
 
-    def test_continuous_falls_back_to_binary(self):
+    def test_unknown_task_raises(self):
         from bac_nortia.models.tabpfn import TabPFNModel
-        m = TabPFNModel(task_type="continuous", seed=42)
-        assert m.task_type == "binary"
+        with pytest.raises(ValueError, match="binary"):
+            TabPFNModel(task_type="multiclass", seed=42)
+
+    def test_uses_v3_5_weights(self, binary_small):
+        X, y = binary_small
+        m = self._make_model(max_features=5)
+        m.fit(X, y)
+        assert "v3.5" in str(m.model.model_path) or "3_5" in str(m.model.model_path)
+
+    def test_continuous_fit_predict(self, continuous_small):
+        from bac_nortia.models.tabpfn import TabPFNModel
+        X, y = continuous_small
+        X_tr, y_tr, X_te, y_te = _train_test_split(X, y)
+        m = TabPFNModel(task_type="continuous", seed=42, max_features=10)
+        m.fit(X_tr, y_tr)
+        assert type(m.model).__name__ == "TabPFNRegressor"
+        preds = m.predict(X_te)
+        assert preds.shape == (len(y_te),) and np.issubdtype(preds.dtype, np.floating)
+        assert m.predict_proba(X_te) is None
+        assert m.predict_for_explain(X_te[:, m.selected_features]).shape == (len(y_te),)
+
+    def test_continuous_save_load_roundtrip(self, continuous_small, tmp_path):
+        from bac_nortia.models.tabpfn import TabPFNModel
+        X, y = continuous_small
+        m = TabPFNModel(task_type="continuous", seed=42, max_features=10)
+        m.fit(X, y)
+        m.save(tmp_path / "m")
+        # weights stay in the TabPFN cache, not in the saved model
+        assert (tmp_path / "m.tabpfn_fit").exists()
+        assert (tmp_path / "m.pkl").stat().st_size + (tmp_path / "m.tabpfn_fit").stat().st_size < 20e6
+        m2 = TabPFNModel.load(tmp_path / "m")
+        assert m2.task_type == "continuous" and m2.device_used == m.device_used
+        np.testing.assert_allclose(m.predict(X), m2.predict(X), rtol=1e-6)
 
     def test_feature_selection_truncates(self, binary_small):
         X, y = binary_small
@@ -614,6 +645,29 @@ class TestDeviceDefaults:
         monkeypatch.setitem(sys.modules, module, fake)
         return calls
 
+    @staticmethod
+    def _fake_tabpfn(monkeypatch, with_v3_5=True):
+        """Fake tabpfn whose create_default_for_version records (class, version, kwargs)."""
+        import enum
+        import sys
+        import types
+        calls = []
+
+        def make(name):
+            @classmethod
+            def create(cls, version, **kwargs):
+                calls.append((name, version.value, kwargs))
+                return cls()
+            return type(name, (), {"create_default_for_version": create, "fit": lambda self, X, y: None})
+
+        fake, constants = types.ModuleType("tabpfn"), types.ModuleType("tabpfn.constants")
+        fake.TabPFNClassifier, fake.TabPFNRegressor = make("TabPFNClassifier"), make("TabPFNRegressor")
+        constants.ModelVersion = enum.Enum("ModelVersion", {"V2_5": "v2.5", **({"V3_5": "v3.5"} if with_v3_5 else {})})
+        fake.__version__ = "10.3.0" if with_v3_5 else "6.4.1"
+        monkeypatch.setitem(sys.modules, "tabpfn", fake)
+        monkeypatch.setitem(sys.modules, "tabpfn.constants", constants)
+        return calls
+
     @pytest.mark.parametrize("config,expected", [
         ({}, torch.float32),
         ({"inference_precision": "float64"}, torch.float64),
@@ -621,21 +675,60 @@ class TestDeviceDefaults:
     ])
     def test_tabpfn_seed_and_precision(self, config, expected, binary_small, monkeypatch):
         from bac_nortia.models.tabpfn import TabPFNModel
-        calls = self._fake_module(monkeypatch, "tabpfn", ["TabPFNClassifier"],
-                                  ["device", "n_estimators", "random_state", "inference_precision"])
+        calls = self._fake_tabpfn(monkeypatch)
         X, y = binary_small
         m = TabPFNModel(seed=7, max_features=5, hyperparams_config=config)
         m.fit(X, y)
-        assert calls[-1]["random_state"] == 7
-        assert calls[-1]["inference_precision"] == expected
+        _, _, kwargs = calls[-1]
+        assert kwargs["random_state"] == 7
+        assert kwargs.get("inference_precision") == expected
         assert m.device_used == "cpu"
 
-    def test_tabpfn_old_signature(self, binary_small, monkeypatch):
+    def test_tabpfn_cpu_sample_limit(self, monkeypatch):
+        from bac_nortia.models import tabpfn
+        calls = self._fake_tabpfn(monkeypatch)
+        rng = np.random.default_rng(0)
+        X = rng.integers(0, 2, (tabpfn.CPU_SAMPLE_LIMIT + 1, 5)).astype(float)
+        y = rng.integers(0, 2, len(X))
+        with pytest.raises(RuntimeError, match="needs a GPU.*--no-use-gpu"):
+            tabpfn.TabPFNModel(use_gpu=False, max_features=5).fit(X, y)
+        assert not calls
+        # at the limit it runs
+        tabpfn.TabPFNModel(use_gpu=False, max_features=5).fit(X[:-1], y[:-1])
+        assert calls
+        monkeypatch.setattr(tabpfn.torch.cuda, "is_available", lambda: False)
+        with pytest.raises(RuntimeError, match="no usable GPU"):
+            tabpfn.check_cpu_samples(len(X), tabpfn.select_device(True), True)
+
+    @pytest.mark.parametrize("task_type,fixture,cls", [
+        ("binary", "binary_small", "TabPFNClassifier"),
+        ("continuous", "continuous_small", "TabPFNRegressor"),
+    ])
+    def test_tabpfn_v3_5_per_task(self, task_type, fixture, cls, request, monkeypatch):
         from bac_nortia.models.tabpfn import TabPFNModel
-        calls = self._fake_module(monkeypatch, "tabpfn", ["TabPFNClassifier"], ["device", "n_estimators"])
+        calls = self._fake_tabpfn(monkeypatch)
+        X, y = request.getfixturevalue(fixture)
+        TabPFNModel(task_type=task_type, seed=0, max_features=5).fit(X, y)
+        assert calls[-1][:2] == (cls, "v3.5")
+
+    def test_tabpfn_tuned_estimators_applied(self, binary_small, monkeypatch):
+        from bac_nortia.models.tabpfn import TabPFNModel
+        calls = self._fake_tabpfn(monkeypatch)
         X, y = binary_small
-        TabPFNModel(seed=7, max_features=5).fit(X, y)
-        assert set(calls[-1]) == {"self", "device", "n_estimators"}
+        m = TabPFNModel(seed=0, max_features=5)
+        m.set_params(max_features=3, N_ensemble_configurations=16)
+        m.fit(X, y)
+        assert calls[-1][2]["n_estimators"] == 16 and len(m.selected_features) == 3
+        fixed = TabPFNModel(seed=0, hyperparams_config={"N_ensemble_configurations": 4})
+        fixed.set_params(N_ensemble_configurations=16)
+        assert fixed.n_estimators == 4
+
+    def test_tabpfn_too_old(self, binary_small, monkeypatch):
+        from bac_nortia.models.tabpfn import TabPFNModel
+        self._fake_tabpfn(monkeypatch, with_v3_5=False)
+        X, y = binary_small
+        with pytest.raises(ImportError, match="tabpfn>=9.0.0"):
+            TabPFNModel(seed=0, max_features=5).fit(X, y)
 
     @pytest.mark.parametrize("config,expected", [({}, False), ({"use_amp": "auto"}, "auto")])
     def test_tabicl_use_amp(self, config, expected, binary_small, monkeypatch):

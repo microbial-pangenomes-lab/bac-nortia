@@ -37,7 +37,7 @@ tuning_metric: mcc
 # rounds without validation improvement (XGBoost, LightGBM, CatBoost)
 early_stopping_rounds: 50
 
-# TabPFN: features kept by mutual information
+# TabPFN: features kept by mutual information; tuned within 50-200 unless set in model_hyperparams
 tabpfn_max_features: 100
 
 # TabICL: features kept by mutual information; tuned within 50-500 unless set in model_hyperparams

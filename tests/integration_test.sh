@@ -260,6 +260,21 @@ if python -c "import tabpfn" 2>/dev/null; then
         --cv-folds 2 \
         --output-dir $TRAIN_OUTPUT_DIR/train_rtab_tabpfn \
         --no-shap"
+
+    run_test "Train a continuous target with TabPFN" \
+    "train \
+        --phenotype $TEST_DATA_DIR/data.tsv \
+        --variant rtab:$TEST_DATA_DIR/gene_presence_absence.Rtab \
+        --phenotype-column covariate1 \
+        --model tabpfn \
+        --random-seed 42 \
+        --n-optuna-trials 1 \
+        --cv-folds 2 \
+        --output-dir $TRAIN_OUTPUT_DIR/train_rtab_tabpfn_continuous \
+        --no-shap"
+
+    check_metadata "TabPFN continuous target persisted" \
+        "$TRAIN_OUTPUT_DIR/train_rtab_tabpfn_continuous/training_metadata.json" '"task_type": "continuous"'
 else
     echo -e "${YELLOW}Skipping TabPFN test (tabpfn not installed)${NC}"
 fi

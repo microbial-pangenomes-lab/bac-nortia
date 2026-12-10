@@ -28,7 +28,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-tabpfn = ["tabpfn>=6.0.0"]
+tabpfn = ["tabpfn>=9.0.0"]
 tabicl = ["tabicl>=2.2.0"]
 dev = ["pytest>=7", "pytest-cov>=4"]
 

@@ -33,7 +33,7 @@ jobs:
   test-tabpfn:
     name: Tests - with TabPFN
     runs-on: ubuntu-latest
-    # needs HF_TOKEN with accepted terms at huggingface.co/Prior-Labs/tabpfn_2_5
+    # needs TABPFN_TOKEN of an account that accepted the tabpfn_3_5 licence
     if: >
       github.event_name == 'workflow_dispatch' ||
       contains(github.event.head_commit.message, '[test-tabpfn]')
@@ -42,22 +42,22 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.11"
-      - name: Cache HuggingFace model weights
+      - name: Cache TabPFN model weights
         uses: actions/cache@v4
         with:
-          path: ~/.cache/huggingface/hub
-          key: tabpfn-hf-models-v1
+          path: ~/.cache/tabpfn
+          key: tabpfn-v3.5-models-v1
       - name: Install with TabPFN
         run: uv pip install -e ".[dev,tabpfn]"
       - name: Run core tests
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          TABPFN_TOKEN: ${{ secrets.TABPFN_TOKEN }}
         run: uv run pytest tests/ -v --ignore=tests/test_cli.py
       - name: Run CLI tests with TabPFN
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          TABPFN_TOKEN: ${{ secrets.TABPFN_TOKEN }}
         run: uv run pytest tests/test_cli.py -v
       - name: Run integration tests with TabPFN
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          TABPFN_TOKEN: ${{ secrets.TABPFN_TOKEN }}
         run: bash tests/integration_test.sh
