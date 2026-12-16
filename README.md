@@ -34,17 +34,10 @@ Example input files are in `tests/data/`.
 
 ### TabPFN and TabICL
 
-**Setup.**
-- **TabPFN** (`tabpfn>=9.0.0`) uses the v3.5 weights (`TabPFNClassifier` for binary, `TabPFNRegressor` for continuous targets), downloaded on first use. Accept the licence once with your Prior Labs account at https://ux.priorlabs.ai/accept-license?hf_repo_id=tabpfn_3_5. TabPFN asks you to log in on first use and keeps the token in `~/.cache/tabpfn/auth_token`; on cluster nodes or in CI set `TABPFN_TOKEN` instead. The weights (~900 MB) are cached in `~/.cache/tabpfn` (`TABPFN_MODEL_CACHE_DIR` to change it). A saved model holds only the fitted state, so `predict` loads the weights from that cache too (or downloads them with the same login). With more than 5000 training samples TabPFN needs a GPU: on the CPU (`--no-use-gpu`, or no GPU found) the run stops with an error before filtering.
-- **TabICL** (`tabicl>=2.2.0`) downloads one ~110 MB checkpoint per task type from `jingang/TabICL` on first use. No token is needed. The checkpoints are cached in `~/.cache/huggingface/hub`; set `HF_HOME` to use a shared cache, for example for cluster nodes without internet access.
+- **TabPFN** (v3.5, `tabpfn>=9.0.0`): accept the [licence](https://ux.priorlabs.ai/accept-license?hf_repo_id=tabpfn_3_5) once, then log in on first use (`TABPFN_TOKEN` on cluster nodes or in CI). `predict` needs the same login. Above 5000 training samples it needs a GPU, otherwise the run stops with an error.
+- **TabICL** (`tabicl>=2.2.0`): no login; checkpoints download from HuggingFace on first use (`HF_HOME` for a shared cache). Much faster with a GPU.
 
-**Feature selection.** Both models only handle a limited number of features, so they keep the features with the highest mutual information with the phenotype:
-- TabPFN keeps `tabpfn_max_features` features (default 100). Optuna tunes this between 50 and 200 unless you fix it.
-- TabICL keeps `tabicl_max_features` features (default 500). Optuna tunes this between 50 and 500 unless you fix it.
-
-Selection uses the training samples only. Variant files are scored as discrete features and `--float-rtab` inputs as continuous. The scores match scikit-learn's `mutual_info_classif` / `mutual_info_regression` but are computed much faster, and they are reused across Optuna trials. Correlation filtering runs first, so every selected feature is a cluster representative. The chosen features are listed in `selected_features.tsv`.
-
-TabICL keeps the whole training set in memory, so memory grows with samples × features. It is much faster on a GPU.
+Both keep only the features with the highest mutual information with the phenotype, computed on the training samples after correlation filtering: TabPFN 100 by default (tuned 50–200), TabICL 500 (tuned 50–500). They are listed in `selected_features.tsv`. Both also tune the ensemble size (`n_estimators` / `N_ensemble_configurations`: 4, 8, 16 or 32); a small fixed value is faster.
 
 ## Inputs
 
@@ -128,36 +121,6 @@ Settings come from `config/default.yaml`, an optional `--config file.yaml`, and 
 
 `predict` logs to the console and to `predict.log`, next to the `--output` file.
 
-### More examples
-
-```bash
-# LightGBM on VCF, more trials, looser correlation filter
-bac-nortia train --phenotype data.tsv --variant vcf:common.vcf.gz \
-  --model lightgbm --n-optuna-trials 100 --correlation-threshold 0.90 --output-dir out
-
-# Burden input
-bac-nortia train --phenotype data.tsv --variant burden:rare.vcf.gz --regions regions.tsv --output-dir out
-
-# Lineage-grouped split
-bac-nortia train --phenotype data.tsv --variant rtab:genes.Rtab --clusters clusters.tsv --output-dir out
-
-# One fixed and one tuned hyperparameter
-bac-nortia train --phenotype data.tsv --variant rtab:genes.Rtab --model xgboost \
-  --model-params xgboost:n_estimators=500 --model-params "xgboost:max_depth=[3,8]" --output-dir out
-
-# TabICL on the GPU
-bac-nortia train --phenotype data.tsv --variant rtab:genes.Rtab --model tabicl \
-  --model-params "tabicl:max_features=[100,1000]" --model-params tabicl:n_estimators=8 --output-dir out
-```
-
-TabICL tunes `max_features` (default range 50–500) and `n_estimators` (ensemble size; by default one of 4, 8, 16 or 32). TabPFN tunes `max_features` (50–200) and `N_ensemble_configurations` (ensemble size, one of 4, 8, 16 or 32). Run time and SHAP time grow with the ensemble size, so `--model-params tabpfn:N_ensemble_configurations=8` is faster. In a YAML `model_hyperparams` block, a list gives the choices. A fixed value skips tuning.
-
-```bash
-# Faster SHAP for TabICL, TabPFN or TabNet on many features
-bac-nortia train --phenotype data.tsv --variant rtab:genes.Rtab --model tabicl \
-  --shap-nsamples 200 --shap-max-samples 50 --output-dir out
-```
-
 ## Tuning
 
 Each Optuna trial is scored by cross-validation on the training split. Binary trials are scored by MCC (`--tuning-metric`); regression by mean squared error.
@@ -178,8 +141,8 @@ With the same `--random-seed`, each model repeats its results on the same device
 | TabPFN | Probabilities within ~1e-6: full precision on the GPU (`inference_precision`, float32 by default) |
 | TabICL | Probabilities within ~1e-5: no mixed precision on the GPU (`use_amp`, off by default) |
 | **XGBoost** | **Different.** The GPU uses its own histogram algorithm and random numbers |
-| **CatBoost** | **Different**, sometimes by a lot. The GPU is a separate implementation with other defaults |
-| **TabNet** | **Different**, sometimes by a lot. Small rounding differences grow during training |
+| **CatBoost** | **Different.** The GPU is a separate implementation with other defaults |
+| **TabNet** | **Different.** Small rounding differences grow during training |
 
 When results must match across machines, train XGBoost, CatBoost and TabNet with `--no-use-gpu`. For GPU speed at lower precision, turn the defaults off with `--model-params lightgbm:gpu_use_dp=False`, `tabpfn:inference_precision=auto` or `tabicl:use_amp=True`. `training_metadata.json` records the device the model ran on.
 
