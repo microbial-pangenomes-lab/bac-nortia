@@ -123,13 +123,9 @@ Settings come from `config/default.yaml`, an optional `--config file.yaml`, and 
 
 ## Tuning
 
-Each Optuna trial is scored by cross-validation on the training split. Binary trials are scored by MCC (`--tuning-metric`); regression by mean squared error.
+Hyperparameters are tuned with Optuna. Each model has a default search range for every hyperparameter, and `--model-params` can fix a value or set another range. Optuna's TPE sampler picks the values for each trial and uses the scores of earlier trials to decide where to look next. The default is 50 trials (`--n-optuna-trials`).
 
-**Constant models.** On small datasets, some hyperparameters leave no valid split, so every tree is one leaf and the model predicts the same value for every sample. To avoid picking such a model:
-- MCC scores a constant model 0. F1 (`--tuning-metric f1`, the old default) can rank "everything positive" above every working model when most samples are positive.
-- A trial whose model is constant on any fold is logged as constant and is not picked while any other trial works. If every trial is constant, the best-scoring one is kept with a warning.
-- The default LightGBM `min_child_samples` and XGBoost `min_child_weight` ranges shrink to what the smallest tuning fold can satisfy. Ranges given with `--model-params` are kept, with a warning if they are too large.
-- If the final model still predicts one value (or one class) on the training split, a warning names the likely causes. Its SHAP values are then all 0.
+Each trial is scored by cross-validation on the training split, 5 folds by default (`--cv-folds`). With `--clusters`, a lineage stays inside one fold, and binary folds keep the class ratio unless `--no-stratify-split` is given. Binary trials are scored by MCC (`--tuning-metric` also takes `auc` or `f1`), regression trials by mean squared error. The final model is trained on the whole training split with the hyperparameters of the best trial.
 
 ## CPU vs GPU
 
