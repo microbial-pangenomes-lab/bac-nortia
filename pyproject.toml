@@ -1,12 +1,23 @@
 [build-system]
-requires = ["setuptools>=68.0", "setuptools-scm>=8.0"]
+requires = ["setuptools>=77.0", "setuptools-scm>=8.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "bac-nortia"
 version = "0.2.1"
 description = "ML for bacterial phenotype prediction from microbial genetic variants"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Alessio Masoni" },
+    { name = "Marco Galardini" },
+]
 requires-python = ">=3.10"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
 dependencies = [
     "numpy>=1.24",
     "scipy>=1.10",
@@ -37,6 +48,11 @@ testpaths = ["tests"]
 
 [project.scripts]
 bac-nortia = "bac_nortia.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/microbial-pangenomes-lab/bac-nortia"
+Repository = "https://github.com/microbial-pangenomes-lab/bac-nortia"
+Issues = "https://github.com/microbial-pangenomes-lab/bac-nortia/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
