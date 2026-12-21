@@ -8,11 +8,11 @@ Predict bacterial phenotypes (binary or continuous) from genetic variants with m
 
 ```bash
 pip install bac-nortia                  # or: uv pip install bac-nortia
-pip install "bac-nortia[tabpfn,tabicl]" # optional: add [tabpfn] and/or [tabicl]
+# pip install "bac-nortia[tabpfn,tabicl]" # optional: add [tabpfn] and/or [tabicl]
 
 # or from a local checkout:
-uv venv && source .venv/bin/activate
-uv pip install .                        # add [tabpfn] or [tabicl] for those models
+# uv venv && source .venv/bin/activate
+# uv pip install .                        # add [tabpfn] or [tabicl] for those models
 
 bac-nortia train \
   --phenotype data.tsv \
