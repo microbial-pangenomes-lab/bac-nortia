@@ -1,5 +1,6 @@
 # bac-nortia
 
+[![Anaconda-Server Badge](https://anaconda.org/bioconda/bac-nortia/badges/version.svg)](https://anaconda.org/bioconda/bac-nortia)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25505174.svg)](https://doi.org/10.5281/zenodo.25505174)
 
 Predict bacterial phenotypes (binary or continuous) from genetic variants with machine learning.
