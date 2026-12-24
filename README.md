@@ -5,16 +5,44 @@
 
 Predict bacterial phenotypes (binary or continuous) from genetic variants with machine learning.
 
+## Installation
+
+### From PyPI
+
+```bash
+pip install bac-nortia
+```
+
+or:
+
+```
+uv pip install bac-nortia
+```
+
+Or from a local checkout:
+
+```bash
+uv venv && source .venv/bin/activate
+uv pip install .
+```
+
+All supported models (`catboost`, `xgboost`, `lightgbm`, `tabnet`, `tabpfn`, `tabicl`) are installed by default.
+
+### From Bioconda
+
+```bash
+conda install -c conda-forge -c bioconda bac-nortia
+```
+
+**Note on TabNet (`--model tabnet`) with Bioconda:** `pytorch-tabnet` is omitted from the Bioconda recipe ([bioconda/bioconda-recipes#73801](https://github.com/bioconda/bioconda-recipes/pull/73801)) because `conda-forge::pytorch-tabnet` has stale upper bounds (`pytorch <2.0`, `numpy <2.0`). Since all of `pytorch-tabnet`'s runtime dependencies (`numpy`, `torch`, `scipy`, `scikit-learn`, `tqdm`) are already present in the Conda environment, users who want `--model tabnet` can finish installing with:
+
+```bash
+pip install --no-deps "pytorch-tabnet>=4.1,<4.2"
+```
+
 ## Quick start
 
 ```bash
-pip install bac-nortia                  # or: uv pip install bac-nortia
-# pip install "bac-nortia[tabpfn,tabicl]" # optional: add [tabpfn] and/or [tabicl]
-
-# or from a local checkout:
-# uv venv && source .venv/bin/activate
-# uv pip install .                        # add [tabpfn] or [tabicl] for those models
-
 bac-nortia train \
   --phenotype data.tsv \
   --variant rtab:gene_presence_absence.Rtab \
@@ -36,15 +64,8 @@ Example input files are in `tests/data/`.
 | `xgboost` | Fast and robust |
 | `lightgbm` | Fast gradient boosting |
 | `tabnet` | Deep learning model. Slow on large data; not yet tested at scale |
-| `tabpfn` | Pretrained transformer (TabPFN v3.5), binary and continuous targets. Slow on large data; not yet tested at scale |
-| `tabicl` | Pretrained in-context transformer (TabICLv2). Uses the GPU when available. SHAP is slow |
-
-### TabPFN and TabICL
-
-- **TabPFN** (v3.5, `tabpfn>=9.0.0`): accept the [licence](https://ux.priorlabs.ai/accept-license?hf_repo_id=tabpfn_3_5) once, then log in on first use (`TABPFN_TOKEN` on cluster nodes or in CI). `predict` needs the same login. Above 5000 training samples it needs a GPU, otherwise the run stops with an error.
-- **TabICL** (`tabicl>=2.2.0`): no login; checkpoints download from HuggingFace on first use (`HF_HOME` for a shared cache). Much faster with a GPU.
-
-Both keep only the features with the highest mutual information with the phenotype, computed on the training samples after correlation filtering: TabPFN 100 by default (tuned 50–200), TabICL 500 (tuned 50–500). They are listed in `selected_features.tsv`. Both also tune the ensemble size (`n_estimators` / `N_ensemble_configurations`: 4, 8, 16 or 32); a small fixed value is faster.
+| `tabpfn` | Pretrained transformer (TabPFN v3.5), binary and continuous targets. Slow on large data; not yet tested at scale. See [Using TabPFN and TabICL](#using-tabpfn-and-tabicl) |
+| `tabicl` | Pretrained in-context transformer (TabICLv2). Uses the GPU when available. SHAP is slow. See [Using TabPFN and TabICL](#using-tabpfn-and-tabicl) |
 
 ## Inputs
 
@@ -264,18 +285,43 @@ bac-nortia train ... --random-seed 1 --save-variants --output-dir run1
 bac-nortia train ... --random-seed 1 --load-variants run1 --model lightgbm --output-dir run2
 ```
 
+## Using TabPFN and TabICL
+
+### 1. First-time setup and model weights
+
+- **TabPFN** (v3.5, `tabpfn>=9.0.0`): uses the v3.5 weights (`TabPFNClassifier` for binary, `TabPFNRegressor` for continuous targets), downloaded on first use. Accept the [Prior Labs v3.5 licence](https://ux.priorlabs.ai/accept-license?hf_repo_id=tabpfn_3_5) once with your Prior Labs account. TabPFN prompts you to log in on first use and stores the token in `~/.cache/tabpfn/auth_token`; on non-interactive cluster nodes or in CI, set `TABPFN_TOKEN` instead. The weights (~900 MB) are cached in `~/.cache/tabpfn` (override with `TABPFN_MODEL_CACHE_DIR`). Because a saved model (`model.tabpfn_fit`) holds only the fitted state and not the network weights, `bac-nortia predict` also loads the weights from that cache (or downloads them using the same login).
+- **TabICL** (`tabicl>=2.2.0`): downloads one ~110 MB checkpoint per task type (~220 MB total) from HuggingFace (`jingang/TabICL`) on first use. No login or token is required. Checkpoints are cached in `~/.cache/huggingface/hub`; set `HF_HOME` to use a shared cache directory (for example on cluster nodes without internet access).
+
+### 2. Hardware and sample size limits
+
+- **TabPFN** has a 5,000-sample limit on the CPU. Above 5,000 training samples it requires a CUDA GPU (`--use-gpu`); if `--no-use-gpu` is given or no usable GPU is found, the run stops with an error before variant filtering.
+- **TabICL** holds the training context in memory, so memory usage scales with `samples × features`. It runs on CPU or GPU, and is much faster with a CUDA GPU.
+
+### 3. Feature selection and hyperparameter tuning
+
+Both models handle a bounded number of features and keep only the features with the highest mutual information (MI) with the phenotype, computed on the training split after correlation filtering (so every selected feature is a correlation-cluster representative). Variant files (`rtab`, `panfeed`, `vcf`, `burden`) are scored as discrete features and `--float-rtab` inputs as continuous. The selected features and their MI scores are written to `selected_features.tsv`.
+
+- **Feature count (`max_features`):**
+  - TabPFN defaults to `tabpfn_max_features: 100` (Optuna tunes `max_features` between 50 and 200).
+  - TabICL defaults to `tabicl_max_features: 500` (Optuna tunes `max_features` between 50 and 500).
+- **Ensemble size:** Both models also tune the ensemble size (`N_ensemble_configurations` for TabPFN, `n_estimators` for TabICL) across `4`, `8`, `16` or `32`. Run time and SHAP time grow with the ensemble size and feature count; fixing a smaller value or narrowing the range with `--model-params` is faster:
+
+```bash
+bac-nortia train --phenotype data.tsv --variant rtab:genes.Rtab --model tabpfn \
+  --model-params tabpfn:max_features=100 --model-params tabpfn:N_ensemble_configurations=8 --output-dir out
+
+bac-nortia train --phenotype data.tsv --variant rtab:genes.Rtab --model tabicl \
+  --model-params "tabicl:max_features=[100,500]" --model-params tabicl:n_estimators=8 --output-dir out
+```
+
 ## Testing
 
 ```bash
-uv pip install -e ".[dev]"            # core tests
+uv pip install -e ".[dev]"
 uv run pytest tests/
-
-uv pip install -e ".[dev,tabicl]"     # + TabICL (downloads ~220 MB of checkpoints once)
-uv pip install -e ".[dev,tabpfn]"     # + TabPFN v3.5 (needs a Prior Labs login and the v3.5 licence)
-
 bash tests/integration_test.sh        # end-to-end CLI runs
 ```
 
-TabPFN and TabICL tests are skipped when the package is not installed. GPU tests are skipped without CUDA.
+TabPFN tests are skipped when no Prior Labs token is configured (`TABPFN_TOKEN` or `~/.cache/tabpfn/auth_token`). GPU tests are skipped without CUDA.
 
-In CI, the core job installs `[tabicl]` and runs on every push and pull request. The `test-tabpfn` job runs only when the commit message contains `[test-tabpfn]` or the workflow is started by hand, and it needs a `TABPFN_TOKEN` secret whose account accepted the TabPFN v3.5 licence.
+In GitHub Actions CI, TabPFN and TabICL tests are skipped so that CI runs do not require accepting a licence or downloading large model weights.

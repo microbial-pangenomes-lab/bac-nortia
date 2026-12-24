@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import gzip
 import importlib.util
+import os
 from pathlib import Path
 
 import numpy as np
 import pytest
 from scipy.sparse import csr_matrix
 
-HAS_TABPFN = importlib.util.find_spec("tabpfn") is not None
-HAS_TABICL = importlib.util.find_spec("tabicl") is not None
+IN_GITHUB_ACTIONS = os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
+HAS_TABPFN_AUTH = bool(os.environ.get("TABPFN_TOKEN")) or (Path.home() / ".cache" / "tabpfn" / "auth_token").is_file()
+HAS_TABPFN = not IN_GITHUB_ACTIONS and importlib.util.find_spec("tabpfn") is not None and HAS_TABPFN_AUTH
+HAS_TABICL = not IN_GITHUB_ACTIONS and importlib.util.find_spec("tabicl") is not None
 
 
 @pytest.fixture(scope="session")

@@ -249,7 +249,7 @@ test_error_handling "Missing required phenotype argument" \
     --output-dir $TRAIN_OUTPUT_DIR/train_error_missing_required \
     --no-shap"
 
-if python -c "import tabpfn" 2>/dev/null; then
+if [ "${GITHUB_ACTIONS:-}" != "true" ] && uv run python -c "import os, pathlib, tabpfn; assert os.environ.get('TABPFN_TOKEN') or (pathlib.Path.home() / '.cache/tabpfn/auth_token').is_file()" 2>/dev/null; then
     run_test "Train with TabPFN model" \
     "train \
         --phenotype $TEST_DATA_DIR/data.tsv \
@@ -276,10 +276,10 @@ if python -c "import tabpfn" 2>/dev/null; then
     check_metadata "TabPFN continuous target persisted" \
         "$TRAIN_OUTPUT_DIR/train_rtab_tabpfn_continuous/training_metadata.json" '"task_type": "continuous"'
 else
-    echo -e "${YELLOW}Skipping TabPFN test (tabpfn not installed)${NC}"
+    echo -e "${YELLOW}Skipping TabPFN test (tabpfn not installed, not authenticated, or running in GitHub Actions)${NC}"
 fi
 
-if python -c "import tabicl" 2>/dev/null; then
+if [ "${GITHUB_ACTIONS:-}" != "true" ] && uv run python -c "import tabicl" 2>/dev/null; then
     run_test "Train with TabICL model" \
     "train \
         --phenotype $TEST_DATA_DIR/data.tsv \
@@ -395,7 +395,7 @@ print(sel.head(3).to_string(index=False))"
     check_metadata "--float-rtab uses continuous mutual information" \
         "$TRAIN_OUTPUT_DIR/train_float_tabicl/pipeline.log" 'Mutual information (continuous)'
 else
-    echo -e "${YELLOW}Skipping TabICL tests (tabicl not installed)${NC}"
+    echo -e "${YELLOW}Skipping TabICL tests (tabicl not installed or running in GitHub Actions)${NC}"
 fi
 
 run_test "Train with TabNet model" \
