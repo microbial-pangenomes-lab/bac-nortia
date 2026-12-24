@@ -27,6 +27,8 @@ dependencies = [
     "catboost>=1.2",
     "lightgbm>=4.0",
     "pytorch-tabnet>=4.1,<4.2",  # tabnet.py patches its internals
+    "tabpfn>=9.0.0",
+    "tabicl>=2.2.0",
     "torch>=2.0",
     "optuna>=3.4",
     "shap>=0.46",
@@ -39,8 +41,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-tabpfn = ["tabpfn>=9.0.0"]
-tabicl = ["tabicl>=2.2.0"]
 dev = ["pytest>=7", "pytest-cov>=4"]
 
 [tool.pytest.ini_options]

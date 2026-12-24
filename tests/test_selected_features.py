@@ -11,7 +11,7 @@ from bac_nortia.config import NortiaConfig
 from bac_nortia.pipeline import NortiaPipeline
 from conftest import HAS_TABICL
 
-pytestmark = pytest.mark.skipif(not HAS_TABICL, reason="tabicl not installed")
+pytestmark = pytest.mark.skipif(not HAS_TABICL, reason="tabicl not installed or skipped in GitHub Actions")
 
 
 def _run(data_dir: Path, out: Path, variant, float_rtab=False, skip_shap=False) -> Path:

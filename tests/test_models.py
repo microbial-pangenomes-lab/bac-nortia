@@ -226,7 +226,7 @@ class TestTabNet:
         assert not isinstance(self._group_matrix(m2), torch.Tensor)
 
 
-@pytest.mark.skipif(not HAS_TABPFN, reason="tabpfn not installed")
+@pytest.mark.skipif(not HAS_TABPFN, reason="tabpfn not installed, not authenticated, or skipped in GitHub Actions")
 class TestTabPFN:
     def _make_model(self, **kwargs):
         from bac_nortia.models.tabpfn import TabPFNModel
@@ -420,7 +420,7 @@ class TestFeatureSelectionInModels:
         assert m.discrete_features is False
 
 
-@pytest.mark.skipif(not HAS_TABICL, reason="tabicl not installed")
+@pytest.mark.skipif(not HAS_TABICL, reason="tabicl not installed or skipped in GitHub Actions")
 class TestTabICL:
     def _make_model(self, task_type="binary", **kwargs):
         from bac_nortia.models.tabicl import TabICLModel
